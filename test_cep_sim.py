@@ -1,6 +1,10 @@
 import numpy as np
+import pytest
 
-from cep_sim import one_pixel, simulate
+from cep_sim import SensorConfig, one_pixel, simulate
+
+TEST_CFG = SensorConfig(electrons_per_step=100, full_well=1000,
+                        vref_levels=(150, 450))
 
 
 def test_hand_calculated_table():
@@ -8,37 +12,54 @@ def test_hand_calculated_table():
         intensities=[1, 1, 1, 1],
         exposure=[1, 1, 0, 1],
         reset=[0, 0, 0, 1],
-        vref=[150, 150, 150, 150],
+        vref=[0, 0, 0, 0],
+        cfg=TEST_CFG,
     )
     assert bits == [0, 1, 1, 0]
 
 
 def test_simulate_matches_one_pixel():
-    # Random 2x3 image over 6 steps; every pixel has its own codes.
     rng = np.random.default_rng(0)
     T, H, W = 6, 2, 3
     video = rng.random((T, H, W))
     exposure = rng.integers(0, 2, (T, H, W))
     reset = rng.integers(0, 2, (T, H, W))
-    vref = rng.choice([50, 150, 300], (T, H, W))
+    vref = rng.integers(0, 2, (T, H, W))
 
-    bits = simulate(video, exposure, reset, vref)
+    bits = simulate(video, exposure, reset, vref, TEST_CFG)
 
-    # Check each pixel against the trusted single-pixel version.
     for i in range(H):
         for j in range(W):
             expected = one_pixel(video[:, i, j], exposure[:, i, j],
-                                 reset[:, i, j], vref[:, i, j])
+                                 reset[:, i, j], vref[:, i, j], TEST_CFG)
             assert list(bits[:, i, j]) == expected
 
 
 def test_pixels_are_independent():
-    # Left pixel exposes, right pixel never does.
     video = np.ones((4, 1, 2))
     exposure = np.zeros((4, 1, 2)); exposure[:, 0, 0] = 1
     reset = np.zeros((4, 1, 2))
-    vref = np.full((4, 1, 2), 150)
+    vref = np.zeros((4, 1, 2))
 
-    bits = simulate(video, exposure, reset, vref)
+    bits = simulate(video, exposure, reset, vref, TEST_CFG)
     assert list(bits[:, 0, 0]) == [0, 1, 1, 1]
     assert list(bits[:, 0, 1]) == [0, 0, 0, 0]
+
+
+def test_higher_vref_level_needs_more_charge():
+    bits = one_pixel([1] * 5, [1] * 5, [0] * 5, [1] * 5, TEST_CFG)
+    assert bits == [0, 0, 0, 0, 1]
+
+
+def test_full_well_caps_charge():
+    cfg = SensorConfig(electrons_per_step=100, full_well=250,
+                       vref_levels=(150, 450))
+    bits = one_pixel([1] * 4, [1] * 4, [0] * 4, [1] * 4, cfg)
+    assert bits == [0, 0, 0, 0]
+
+
+def test_vref_out_of_range_raises():
+    video = np.ones((2, 1, 1))
+    with pytest.raises(ValueError):
+        simulate(video, np.ones_like(video), np.zeros_like(video),
+                 np.full((2, 1, 1), 5), TEST_CFG)
