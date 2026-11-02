@@ -75,3 +75,52 @@ def test_non_square_image():
     bits = simulate(video, np.ones_like(video), np.zeros_like(video),
                     np.full_like(video, 0.15), TEST_CFG)
     assert bits.shape == (3, 4, 8)
+
+
+# ---- noise ----
+
+def test_same_seed_gives_same_bits():
+    cfg = SensorConfig(electrons_per_step=100, full_well=1000,
+                       shot_noise=True, read_noise_std=20, offset_std=10)
+    video = np.full((5, 8, 8), 0.5)
+    args = (video, np.ones_like(video), np.zeros_like(video), np.full_like(video, 0.1), cfg)
+    assert np.array_equal(simulate(*args, seed=1), simulate(*args, seed=1))
+    assert not np.array_equal(simulate(*args, seed=1), simulate(*args, seed=2))
+
+
+def test_shot_noise_flips_bits_near_threshold():
+    cfg = SensorConfig(electrons_per_step=100, full_well=1000, shot_noise=True)
+    video = np.ones((1, 100, 100))
+    bits = simulate(video, np.ones_like(video), np.zeros_like(video),
+                    np.full_like(video, 0.1), cfg, seed=0)
+    assert 0.35 < bits.mean() < 0.6
+
+
+def test_read_noise_fires_without_light():
+    cfg = SensorConfig(electrons_per_step=100, full_well=1000, read_noise_std=20)
+    video = np.ones((10, 50, 50))
+    bits = simulate(video, np.zeros_like(video), np.zeros_like(video),
+                    np.zeros_like(video), cfg, seed=0)
+    assert 0.4 < bits.mean() < 0.6
+    assert (bits.min(axis=0) != bits.max(axis=0)).any()
+
+
+def test_offset_is_fixed_over_time():
+    cfg = SensorConfig(electrons_per_step=100, full_well=1000, offset_std=20)
+    video = np.ones((10, 50, 50))
+    bits = simulate(video, np.zeros_like(video), np.zeros_like(video),
+                    np.zeros_like(video), cfg, seed=0)
+    assert 0.4 < bits.mean() < 0.6
+    assert (bits.min(axis=0) == bits.max(axis=0)).all()
+
+
+def test_offset_is_same_chip_across_frames():
+    cfg = SensorConfig(electrons_per_step=100, full_well=1000, offset_std=20)
+    video = np.ones((1, 50, 50))
+    args = (video, np.zeros_like(video), np.zeros_like(video), np.zeros_like(video))
+    frame1 = simulate(*args, cfg, seed=1)
+    frame2 = simulate(*args, cfg, seed=2)
+    other_chip = simulate(*args, SensorConfig(electrons_per_step=100, full_well=1000,
+                                              offset_std=20, offset_seed=7), seed=1)
+    assert np.array_equal(frame1, frame2)
+    assert not np.array_equal(frame1, other_chip)
