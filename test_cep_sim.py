@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from cep_sim import SensorConfig, one_pixel, simulate
+from cep_sim import SensorConfig, one_pixel, simulate, sensor_step, chip_offset
 
 TEST_CFG = SensorConfig(electrons_per_step=100, full_well=1000)
 
@@ -124,3 +124,24 @@ def test_offset_is_same_chip_across_frames():
                                               offset_std=20, offset_seed=7), seed=1)
     assert np.array_equal(frame1, frame2)
     assert not np.array_equal(frame1, other_chip)
+
+
+def test_stepping_one_by_one_matches_simulate():
+    cfg = SensorConfig(electrons_per_step=100, full_well=1000,
+                       shot_noise=True, read_noise_std=20, offset_std=10)
+    rng = np.random.default_rng(0)
+    T, H, W = 6, 4, 8
+    video = rng.random((T, H, W))
+    exposure = rng.integers(0, 2, (T, H, W))
+    reset = rng.integers(0, 2, (T, H, W))
+    vref = rng.random((T, H, W))
+
+    expected = simulate(video, exposure, reset, vref, cfg, seed=5)
+
+    step_rng = np.random.default_rng(5)
+    charge = np.zeros((H, W))
+    offset = chip_offset(cfg, H, W)
+    for t in range(T):
+        charge, bits = sensor_step(charge, video[t], exposure[t], reset[t],
+                                   vref[t], cfg, offset, step_rng)
+        assert np.array_equal(bits, expected[t])

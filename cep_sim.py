@@ -23,8 +23,8 @@ class SensorConfig:
 
 
 def one_pixel(intensities, exposure, reset, vref, cfg):
-    """Simulate one pixel over several subexposures(noise-free reference).
-    
+    """Simulate one pixel over several subexposures (noise-free reference).
+
     intensities: light intensity at each step (0 to 1)
     exposure:    1 = collect light this step, 0 = don't
     reset:       1 = clear the charge at the start of this step
@@ -48,8 +48,42 @@ def one_pixel(intensities, exposure, reset, vref, cfg):
     return bits
 
 
+def chip_offset(cfg, H, W):
+    """Fixed per-pixel comparator offset for this chip, shape (H, W)."""
+    if cfg.offset_std > 0:
+        chip_rng = np.random.default_rng(cfg.offset_seed)
+        return chip_rng.normal(0.0, cfg.offset_std, (H, W))
+    return np.zeros((H, W))
+
+
+def sensor_step(charge, frame, exposure, reset, vref, cfg, offset, rng):
+    """Advance the sensor by ONE subexposure.
+
+    charge:   (H, W) charge before this step
+    frame:    (H, W) light intensity for this step
+    exposure, reset, vref: (H, W) codes for this step
+    offset:   (H, W) from chip_offset
+    rng:      numpy random generator for shot and read noise
+    returns:  (new charge (H, W), bits (H, W))
+    """
+    # 1. Reset: where reset is 1, charge becomes 0; elsewhere unchanged
+    charge = np.where(reset == 1, 0.0, charge)
+    # 2. Expose: where exposure is 1, add light; then clip at the full well
+    collected = frame * cfg.electrons_per_step
+    if cfg.shot_noise:
+        collected = rng.poisson(collected)
+    charge = np.where(exposure == 1, charge + collected, charge)
+    charge = np.minimum(charge, cfg.full_well)
+    # 3. Compare: true charge plus offset and read noise, against the threshold
+    measured = charge + offset
+    if cfg.read_noise_std > 0:
+        measured = measured + rng.normal(0.0, cfg.read_noise_std, charge.shape)
+    bits = (measured > vref * cfg.full_well).astype(np.uint8)
+    return charge, bits
+
+
 def simulate(video, exposure, reset, vref, cfg, seed=None):
-    """Simulate every pixel of the image at once.
+    """Simulate every pixel of the image over a whole frame.
 
     Same logic as one_pixel, but each input is an array of shape (T, H, W):
     T time steps, H x W pixels. Every pixel can get its own codes.
@@ -68,32 +102,14 @@ def simulate(video, exposure, reset, vref, cfg, seed=None):
 
     if vref.min() < 0 or vref.max() > 1:
         raise ValueError("vref must be between 0 and 1")
-    thresholds = vref * cfg.full_well
 
     rng = np.random.default_rng(seed)
     T, H, W = video.shape
     charge = np.zeros((H, W))
+    offset = chip_offset(cfg, H, W)
     bits = np.zeros((T, H, W), dtype=np.uint8)
 
-    if cfg.offset_std > 0:
-        chip_rng = np.random.default_rng(cfg.offset_seed)
-        offset = chip_rng.normal(0.0, cfg.offset_std, (H, W))
-    else:
-        offset = 0.0
-
     for t in range(T):
-        # 1. Reset: where reset is 1, charge becomes 0; elsewhere unchanged
-        charge = np.where(reset[t] == 1, 0.0, charge)
-        # 2. Expose: where exposure is 1, add light; then clip at the full well
-        collected = video[t] * cfg.electrons_per_step
-        if cfg.shot_noise:
-            collected = rng.poisson(collected)
-        charge = np.where(exposure[t] == 1, charge + collected, charge)
-        charge = np.minimum(charge, cfg.full_well)
-        # 3. Compare: true charge plus offset and read noise, against the threshold
-        measured = charge + offset
-        if cfg.read_noise_std > 0:
-            measured = measured + rng.normal(0.0, cfg.read_noise_std, (H, W))
-        bits[t] = measured > thresholds[t]
+        charge, bits[t] = sensor_step(charge, video[t], exposure[t], reset[t],
+                                      vref[t], cfg, offset, rng)
     return bits
-
