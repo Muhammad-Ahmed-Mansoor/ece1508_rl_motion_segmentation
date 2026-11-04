@@ -7,6 +7,15 @@ from cep_sim import SensorConfig, chip_offset, sensor_step
 CODES = ("exposure", "reset", "vref")
 
 
+def iou(pred, target):
+    """Intersection over union of two boolean masks (1.0 if both are empty)."""
+    pred, target = np.asarray(pred, bool), np.asarray(target, bool)
+    union = np.logical_or(pred, target).sum()
+    if union == 0:
+        return 1.0
+    return float(np.logical_and(pred, target).sum() / union)
+
+
 class CEPEnv(gym.Env):
     """Gymnasium environment around the CEP sensor simulator.
 
@@ -22,25 +31,39 @@ class CEPEnv(gym.Env):
     Action: Box in [0, 1], shape (len(control), H // tile, W // tile).
             exposure and reset are 1 where the action is > 0.5;
             vref is used as is (normalized threshold).
-    Observation: Box in [0, 1], shape (6, H, W):
-            0 latest bits, 1 mean of bits so far,
-            2 last exposure, 3 last reset, 4 last vref, 5 progress t / T
-    Reward: 0 for now (segmentation reward comes later).
+
+    Observation: Box in [0, 1], shape (7, H, W):
+            0 latest bits, 1 mean of bits so far, 2 last exposure, 3 last reset, 4 last vref, 5 progress t / T,
+            6 segmenter's predicted motion mask (0 if there is no segmenter)
+
+    segmenter:  optional motion segmentation model (e.g. the frozen ConvGRU).
+                It needs a reset() method, called at the start of each frame, and an
+                update(bits, exposure, reset, vref) method that returns the motion
+                probability map (H, W). If no segmenter is given, the reward is 0.
+
+    reward_mode:  "terminal" gives the final IoU at the last step only. 
+                  "delta" gives the IoU change at every step, which adds up to the same final IoU.
     """
 
-    def __init__(self, clips, cfg=None, tile=8, control=CODES, default_vref=0.5):
+    def __init__(self, clips, cfg=None, tile=8, control=CODES, default_vref=0.5,
+                 segmenter=None, reward_mode="terminal"):
         super().__init__()
         if not clips:
             raise ValueError("need at least one clip")
         bad = set(control) - set(CODES)
+
         if bad or not control:
             raise ValueError(f"control must be a non-empty subset of {CODES}")
+        if reward_mode not in ("terminal", "delta"):
+            raise ValueError('reward_mode must be "terminal" or "delta"')
 
         self.clips = clips
         self.cfg = cfg or SensorConfig()
         self.tile = tile
         self.control = tuple(c for c in CODES if c in control)
         self.default_vref = default_vref
+        self.segmenter = segmenter
+        self.reward_mode = reward_mode
 
         self.T, self.H, self.W = np.asarray(clips[0][0]).shape
 
@@ -49,7 +72,7 @@ class CEPEnv(gym.Env):
         self.grid = (self.H // tile, self.W // tile)
 
         self.action_space = spaces.Box(0.0, 1.0, (len(self.control), *self.grid), np.float32)
-        self.observation_space = spaces.Box(0.0, 1.0, (6, self.H, self.W), np.float32)
+        self.observation_space = spaces.Box(0.0, 1.0, (7, self.H, self.W), np.float32)
 
     def decode_action(self, action):
         """Action -> pixel-level (exposure, reset, vref), each (H, W)."""
@@ -60,7 +83,6 @@ class CEPEnv(gym.Env):
         action = np.clip(np.asarray(action, dtype=float), 0.0, 1.0)
 
         for i, name in enumerate(self.control):
-            # repeat each tile value over its tile x tile block of pixels
             values = np.kron(action[i], np.ones((self.tile, self.tile)))
             codes[name] = values if name == "vref" else (values > 0.5).astype(float)
         return codes["exposure"], codes["reset"], codes["vref"]
@@ -73,6 +95,7 @@ class CEPEnv(gym.Env):
             obs[1] = self.bits[:self.t].mean(axis=0)
             obs[2], obs[3], obs[4] = self.last_codes
         obs[5] = self.t / self.T
+        obs[6] = self.pred
         return obs
 
     def reset(self, *, seed=None, options=None):
@@ -85,6 +108,10 @@ class CEPEnv(gym.Env):
         self.offset = chip_offset(self.cfg, self.H, self.W)
         self.bits = np.zeros((self.T, self.H, self.W), dtype=np.uint8)
         self.last_codes = None
+        self.pred = np.zeros((self.H, self.W))
+        self.last_iou = 0.0
+        if self.segmenter is not None:
+            self.segmenter.reset()
         return self._obs(), {}
 
     def step(self, action):
@@ -97,4 +124,14 @@ class CEPEnv(gym.Env):
 
         terminated = self.t >= self.T
         reward = 0.0
-        return self._obs(), reward, terminated, False, {}
+        info = {}
+        if self.segmenter is not None:
+            self.pred = np.clip(self.segmenter.update(bit, exposure, reset, vref), 0.0, 1.0)
+            score = iou(self.pred > 0.5, self.mask)
+            if self.reward_mode == "delta":
+                reward = score - self.last_iou
+            elif terminated:
+                reward = score
+            self.last_iou = score
+            info["iou"] = score
+        return self._obs(), reward, terminated, False, info
