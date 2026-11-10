@@ -1,0 +1,18 @@
+alias             , split, num_videos, num_clips
+blue_flower_bee   , train,          1,        20
+fan               , train,          3,       708
+frog_toy          , train,          3,        33
+pigeon            , train,          1,        15
+playing_cards     , train,         24,       351
+roadside          , train,         37,       771
+roadside_closeup  , train,          7,       216
+white_flower_bee  , train,          1,        14
+basketball        , val  ,          2,        10
+basketball_dribble, val  ,          8,       104
+chicken_toy_feet  , val  ,          4,       153
+geese             , val  ,          4,        57
+004_blue_car      , test ,          3,        31
+blue_toy_robot    , test ,          3,        74
+piplup_doll       , test ,          6,       150
+red_car_turning   , test ,          1,        30
+skateboard_wheels , test ,          1,        30
