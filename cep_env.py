@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 import gymnasium as gym
 from gymnasium import spaces
 
@@ -104,8 +105,9 @@ class CEPEnv(gym.Env):
         self.video = np.asarray(video, dtype=float)
         self.mask = np.asarray(mask, dtype=bool)
         self.t = 0
-        self.charge = np.zeros((self.H, self.W))
+        self.charge = torch.zeros((1, 1, self.H, self.W))
         self.offset = chip_offset(self.cfg, self.H, self.W)
+        self.generator = torch.Generator().manual_seed(int(self.np_random.integers(2**31)))
         self.bits = np.zeros((self.T, self.H, self.W), dtype=np.uint8)
         self.last_codes = None
         self.pred = np.zeros((self.H, self.W))
@@ -116,8 +118,11 @@ class CEPEnv(gym.Env):
 
     def step(self, action):
         exposure, reset, vref = self.decode_action(action)
-        self.charge, bit = sensor_step(self.charge, self.video[self.t], exposure, reset,
-                                       vref, self.cfg, self.offset, self.np_random)
+        as_batch = lambda x: torch.as_tensor(x, dtype=torch.float32)[None, None]
+        self.charge, bit = sensor_step(self.charge, as_batch(self.video[self.t]),
+                                       as_batch(exposure), as_batch(reset), as_batch(vref),
+                                       self.cfg, self.offset, self.generator)
+        bit = bit[0, 0].numpy().astype(np.uint8)
         self.bits[self.t] = bit
         self.last_codes = (exposure, reset, vref)
         self.t += 1
