@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-import numpy as np
+import torch
 
 @dataclass
 class SensorConfig:
@@ -48,68 +48,82 @@ def one_pixel(intensities, exposure, reset, vref, cfg):
     return bits
 
 
-def chip_offset(cfg, H, W):
-    """Fixed per-pixel comparator offset for this chip, shape (H, W)."""
+def chip_offset(cfg, H, W, device="cpu"):
+    """Fixed per-pixel comparator offset for this chip, shape (1, H, W)."""
     if cfg.offset_std > 0:
-        chip_rng = np.random.default_rng(cfg.offset_seed)
-        return chip_rng.normal(0.0, cfg.offset_std, (H, W))
-    return np.zeros((H, W))
+        chip_gen = torch.Generator().manual_seed(cfg.offset_seed)
+        offset = torch.randn((1, H, W), generator=chip_gen) * cfg.offset_std
+        return offset.to(device)
+    return torch.zeros((1, H, W), device=device)
 
 
-def sensor_step(charge, frame, exposure, reset, vref, cfg, offset, rng):
-    """Advance the sensor by ONE subexposure.
+def sensor_step(charge, frame, exposure, reset, vref, cfg, offset, generator=None):
+    """Advance the sensor by ONE subexposure, for a whole batch.
 
-    charge:   (H, W) charge before this step
-    frame:    (H, W) light intensity for this step
-    exposure, reset, vref: (H, W) codes for this step
-    offset:   (H, W) from chip_offset
-    rng:      numpy random generator for shot and read noise
-    returns:  (new charge (H, W), bits (H, W))
+    charge:   (B, 1, H, W) charge before this step
+    frame:    (B, 1, H, W) light intensity for this step
+    exposure, reset, vref: codes for this step, broadcastable to (B, 1, H, W)
+    offset:   (1, H, W) from chip_offset
+    generator: torch.Generator for shot and read noise (None = default)
+    returns:  (new charge (B, 1, H, W), bits (B, 1, H, W) as 0.0 / 1.0)
     """
     # 1. Reset: where reset is 1, charge becomes 0; elsewhere unchanged
-    charge = np.where(reset == 1, 0.0, charge)
+    charge = torch.where(reset == 1, torch.zeros_like(charge), charge)
     # 2. Expose: where exposure is 1, add light; then clip at the full well
     collected = frame * cfg.electrons_per_step
     if cfg.shot_noise:
-        collected = rng.poisson(collected)
-    charge = np.where(exposure == 1, charge + collected, charge)
-    charge = np.minimum(charge, cfg.full_well)
+        collected = torch.poisson(collected, generator=generator)
+    charge = torch.where(exposure == 1, charge + collected, charge)
+    charge = torch.clamp(charge, max=cfg.full_well)
     # 3. Compare: true charge plus offset and read noise, against the threshold
     measured = charge + offset
     if cfg.read_noise_std > 0:
-        measured = measured + rng.normal(0.0, cfg.read_noise_std, charge.shape)
-    bits = (measured > vref * cfg.full_well).astype(np.uint8)
+        noise = torch.randn(charge.shape, generator=generator,
+                            device=charge.device, dtype=charge.dtype)
+        measured = measured + cfg.read_noise_std * noise
+    bits = (measured > vref * cfg.full_well).to(charge.dtype)
     return charge, bits
 
 
-def simulate(video, exposure, reset, vref, cfg, seed=None):
-    """Simulate every pixel of the image over a whole frame.
+def simulate(frames, exposure, reset, vref, cfg, seed=None):
+    """Simulate a batch of clips over a whole sensor frame.
 
-    Same logic as one_pixel, but each input is an array of shape (T, H, W):
-    T time steps, H x W pixels. Every pixel can get its own codes.
+    frames: (B, T, 1, H, W) light intensity in [0, 1], same shape as
+            I2Dataset batches. Runs on whatever device frames are on.
+    exposure, reset, vref: codes broadcastable to (B, T, 1, H, W)
+            (e.g. (1, T, 1, 1, 1) for one global code per step).
     vref is a normalized threshold in [0, 1], where 1 means the full well.
     seed: fixes the per-frame random noise (shot and read noise).
-    returns: bits, array of shape (T, H, W), values 0 or 1
+    returns: bits, (B, T, 1, H, W) of 0.0 / 1.0
     """
-    video = np.asarray(video, dtype=float)
-    exposure = np.asarray(exposure)
-    reset = np.asarray(reset)
-    vref = np.asarray(vref, dtype=float)
+    frames = torch.as_tensor(frames, dtype=torch.float32)
+    if frames.dim() != 5:
+        raise ValueError(f"frames must be (B, T, 1, H, W), got {tuple(frames.shape)}")
+    device = frames.device
+    B, T, C, H, W = frames.shape
 
-    for name, arr in [("exposure", exposure), ("reset", reset), ("vref", vref)]:
-        if arr.shape != video.shape:
-            raise ValueError(f"{name} has shape {arr.shape}, expected {video.shape}")
+    codes = {}
+    for name, code in [("exposure", exposure), ("reset", reset), ("vref", vref)]:
+        code = torch.as_tensor(code, dtype=torch.float32, device=device)
+        try:
+            codes[name] = code.broadcast_to(frames.shape)
+        except RuntimeError:
+            raise ValueError(f"{name} has shape {tuple(code.shape)}, "
+                             f"which does not fit frames {tuple(frames.shape)}")
 
-    if vref.min() < 0 or vref.max() > 1:
+    if codes["vref"].min() < 0 or codes["vref"].max() > 1:
         raise ValueError("vref must be between 0 and 1")
 
-    rng = np.random.default_rng(seed)
-    T, H, W = video.shape
-    charge = np.zeros((H, W))
-    offset = chip_offset(cfg, H, W)
-    bits = np.zeros((T, H, W), dtype=np.uint8)
+    generator = None
+    if seed is not None:
+        generator = torch.Generator(device=device).manual_seed(seed)
+
+    charge = torch.zeros((B, C, H, W), device=device)
+    offset = chip_offset(cfg, H, W, device)
+    bits = torch.zeros_like(frames)
 
     for t in range(T):
-        charge, bits[t] = sensor_step(charge, video[t], exposure[t], reset[t],
-                                      vref[t], cfg, offset, rng)
+        charge, bits[:, t] = sensor_step(charge, frames[:, t], codes["exposure"][:, t],
+                                         codes["reset"][:, t], codes["vref"][:, t],
+                                         cfg, offset, generator)
     return bits
