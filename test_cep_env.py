@@ -63,25 +63,48 @@ def test_num_frames_shortens_the_episode():
     assert len(rewards) == 5
 
 
-def test_decode_action_expands_tiles():
+def test_decode_action_sets_per_tile_statistics():
     env = make_env()
-    action = np.zeros(env.action_space.shape, np.float32)
+    env.reset(seed=0)
+    action = np.full(env.action_space.shape, -1.0, np.float32)
     action[0, 0, 0] = 1.0
     action[1] = 1.0
     action[2, 1, 3] = 1.0
     reset, exposure, frac = env.decode_action(action)
     assert reset.shape == exposure.shape == frac.shape == (32, 64)
-    assert reset[:16, :16].all() and not reset[16:].any() and not reset[:, 16:].any()
+    assert 0.35 < reset[:16, :16].mean() < 0.65
+    assert not reset[16:].any() and not reset[:, 16:].any()
     assert exposure.all()
-    assert frac[0, 0] == 1.0 and frac[-1, -1] == pytest.approx(2.0 ** -8)
+    assert (frac[16:, 48:] <= 2.0 ** -4 + 1e-6).all()
+    assert (frac[:16, :48] >= 2.0 ** -4 - 1e-6).all()
+
+
+def test_zero_action_is_the_middle_of_the_training_policy():
+    env = make_env(T=8)
+    env.reset(seed=0)
+    reset, exposure, frac = env.decode_action(np.zeros(env.action_space.shape, np.float32))
+    assert 0.2 < reset.mean() < 0.3
+    assert 0.7 < exposure.mean() < 0.8
+    u = to_action(frac)
+    assert u.min() < 0.05 and u.max() > 0.95 and 0.45 < u.mean() < 0.55
+
+
+def test_codes_are_drawn_per_pixel():
+    env = make_env()
+    env.reset(seed=0)
+    action = np.zeros(env.action_space.shape, np.float32)
+    first, second = env.decode_action(action), env.decode_action(action)
+    assert not np.array_equal(first[0], second[0])
+    assert 0 < first[0][:16, :16].mean() < 1
 
 
 def test_threshold_only_control_uses_defaults():
     env = make_env(control=("threshold",))
+    env.reset(seed=0)
     assert env.action_space.shape == (1, 2, 4)
-    reset, exposure, frac = env.decode_action(np.full((1, 2, 4), 0.25, np.float32))
+    reset, exposure, frac = env.decode_action(np.ones((1, 2, 4), np.float32))
     assert not reset.any() and exposure.all()
-    assert np.allclose(frac, 2.0 ** -2)
+    assert (to_action(frac) >= 0.5 - 1e-6).all()
 
 
 def test_fraction_and_action_are_inverse():

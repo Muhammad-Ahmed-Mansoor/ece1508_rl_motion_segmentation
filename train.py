@@ -58,11 +58,12 @@ def main():
     noise = NOISY_SENSOR if args.noise else None
     vec_env = make_vec_env(lambda: build_env(args, noise=noise), n_envs=args.n_envs,
                            seed=args.seed, monitor_dir=str(out / "monitor"))
+    ppo_kwargs = dict(n_steps=130, batch_size=130, n_epochs=5, learning_rate=1e-4, target_kl=0.03)
     model = ALGOS[args.algo](
         "CnnPolicy", vec_env, seed=args.seed, device=args.device, verbose=1,
         policy_kwargs=dict(features_extractor_class=CEPFeatureExtractor,
-                           normalize_images=False),
-        **({"n_steps": 130, "batch_size": 130} if args.algo == "ppo" else {}))
+                           normalize_images=False, log_std_init=-1.0),
+        **(ppo_kwargs if args.algo == "ppo" else {}))
     model.learn(total_timesteps=args.timesteps)
     model.save(out / "model")
     print(f"saved {out / 'model.zip'}")

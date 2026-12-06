@@ -46,17 +46,21 @@ class CEPEnv(gym.Env):
 
     dataset:   items with "frames" uint8 (T, H, W) and "magnitude" (H, W)
     estimator: reset() per clip; step(x_t) takes (1, 4, H, W) and returns (u, v, mag) as (3, H, W)
-    control:   codes the agent picks; others use reset=0, exposure=1, threshold=default_threshold
+    control:   codes the agent picks; others use reset=0, exposure=1 and the estimator's
+               training threshold distribution
     reward_mode: "anytime" = -mag_bal every step, "terminal" = -mag_bal at the end,
                  "delta" = drop in mag_bal every step
 
-    Action: (len(control), H // tile, W // tile) in [0, 1]; reset/exposure are on if > 0.5,
-            threshold a gives fraction 2^(-8a).
+    Action: (len(control), H // tile, W // tile) in [-1, 1]. Per tile it sets the code
+            statistics, and every pixel then draws its own codes, as in the estimator's
+            training policy: reset probability in [0, 0.5], exposure probability in [0.5, 1],
+            and threshold u ~ U(c - 0.5, c + 0.5) clipped to [0, 1], fraction 2^(-8u).
+            An all-zero action gives p = 0.25, q = 0.75, c = 0.5.
     Observation (9, H, W): latest bits, mean bits, last reset, exposure, threshold action,
             progress t/T, predicted magnitude, u, v (clipped).
     """
 
-    def __init__(self, dataset, estimator, tile=16, control=CODES, default_threshold=0.5,
+    def __init__(self, dataset, estimator, tile=16, control=CODES,
                  reward_mode="anytime", noise=None, num_frames=None, device="cpu",
                  tau=None, pkg=None, mag_limit=4.0, flow_limit=4.0):
         super().__init__()
@@ -73,7 +77,6 @@ class CEPEnv(gym.Env):
         self.estimator = estimator
         self.tile = tile
         self.control = tuple(c for c in CODES if c in control)
-        self.default_threshold = default_threshold
         self.reward_mode = reward_mode
         self.noise = noise
         self.device = torch.device(device)
@@ -87,7 +90,7 @@ class CEPEnv(gym.Env):
             raise ValueError(f"tile {tile} must divide the image size {self.H}x{self.W}")
         self.grid = (self.H // tile, self.W // tile)
 
-        self.action_space = spaces.Box(0.0, 1.0, (len(self.control), *self.grid), np.float32)
+        self.action_space = spaces.Box(-1.0, 1.0, (len(self.control), *self.grid), np.float32)
         low = np.zeros((9, self.H, self.W), np.float32)
         high = np.ones((9, self.H, self.W), np.float32)
         high[6] = mag_limit
@@ -95,15 +98,20 @@ class CEPEnv(gym.Env):
         self.observation_space = spaces.Box(low, high, dtype=np.float32)
 
     def decode_action(self, action):
-        """Action -> pixel-level (reset, exposure, fraction), each (H, W)."""
-        values = {"reset": np.zeros(self.grid), "exposure": np.ones(self.grid),
-                  "threshold": np.full(self.grid, self.default_threshold)}
-        action = np.clip(np.asarray(action, dtype=np.float32), 0.0, 1.0)
+        """Action -> per-pixel (reset, exposure, fraction), each (H, W), drawn from the
+        per-tile statistics the action sets."""
+        s = (np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0) + 1) / 2
+        stats = {"reset": np.zeros(self.grid), "exposure": np.ones(self.grid),
+                 "threshold": np.full(self.grid, 0.5)}
+        scale = {"reset": (0.0, 0.5), "exposure": (0.5, 0.5), "threshold": (0.0, 1.0)}
         for i, name in enumerate(self.control):
-            values[name] = action[i]
+            low, width = scale[name]
+            stats[name] = low + width * s[i]
         # expand each tile value to its tile x tile pixels
-        up = {k: np.kron(v, np.ones((self.tile, self.tile), np.float32)) for k, v in values.items()}
-        return up["reset"] > 0.5, up["exposure"] > 0.5, to_fraction(up["threshold"])
+        p, q, c = (np.kron(stats[k], np.ones((self.tile, self.tile))) for k in CODES)
+        u = self.np_random.random((3, self.H, self.W))
+        threshold = np.clip(c + u[2] - 0.5, 0.0, 1.0)
+        return u[0] < p, u[1] < q, to_fraction(threshold)
 
     def _obs(self):
         obs = np.zeros(self.observation_space.shape, np.float32)
@@ -138,7 +146,7 @@ class CEPEnv(gym.Env):
         self.bit_sum = np.zeros((self.H, self.W), np.float32)
         self.last_bits, self.last_codes = None, None
         self.pred = np.zeros((3, self.H, self.W), np.float32)
-        self.zero_error = mag_bal(self.pred[2], self.target, self.tau)  # error of predicting no motion
+        self.zero_error = mag_bal(self.pred[2], self.target, self.tau)
         self.last_error = self.zero_error
         self.estimator.reset()
         return self._obs(), {"zero_mag_bal": self.zero_error, "index": index}
