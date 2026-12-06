@@ -1,39 +1,64 @@
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 import gymnasium as gym
 from gymnasium import spaces
 
-from cep_sim import SensorConfig, chip_offset, sensor_step
+from estimator import simulator
 
-CODES = ("exposure", "reset", "vref")
+CODES = ("reset", "exposure", "threshold")
 REWARD_MODES = ("anytime", "terminal", "delta")
+LOG_OCTAVES = 8.0
+GAMMA = 2.2
 
 
-def epe(pred, target):
-    """Mean endpoint error between two (2, H, W) flow fields."""
-    pred, target = np.asarray(pred, float), np.asarray(target, float)
-    return float(np.sqrt(((pred - target) ** 2).sum(axis=0)).mean())
+def to_fraction(a):
+    """Threshold action in [0, 1] -> fraction 2^(-8a), the scale the estimator was trained on."""
+    return 2.0 ** (-LOG_OCTAVES * np.asarray(a, dtype=np.float32))
+
+
+def to_action(frac):
+    return np.clip(-np.log2(np.maximum(frac, 1e-12)) / LOG_OCTAVES, 0.0, 1.0)
+
+
+def mag_bal(pred, target, tau):
+    """Balanced magnitude error: mean of the moving-pixel and static-pixel MAE."""
+    err = np.abs(np.asarray(pred, float) - np.asarray(target, float))
+    moving = target > tau
+    if not moving.any() or moving.all():
+        return float(err.mean())
+    return float(0.5 * (err[moving].mean() + err[~moving].mean()))
+
+
+@dataclass
+class NoiseConfig:
+    """Sensor noise, in electrons. Light at full scale for one step = electrons_per_step."""
+    electrons_per_step: float = 500.0
+    shot_noise: bool = True
+    read_noise: float = 20.0
+    offset_std: float = 10.0
+    offset_seed: int = 0
 
 
 class CEPEnv(gym.Env):
-    """CEP sensor environment. One episode = one clip, one step per frame.
+    """Coded-exposure sensor environment. One episode = one clip, one step per subexposure.
 
-    dataset:    items with "frames" (T, 1, H, W) and "flow_uv" (2, H, W), e.g. I2Dataset
-    tile:       agent controls tile x tile pixel blocks
-    control:    codes the agent picks; others use exposure=1, reset=0, vref=default_vref
-    flow_model: reset() per clip; update(bits, exposure, reset, vref) takes (1, 1, H, W)
-                tensors and returns flow (1, 2, H, W). Without it the reward is 0.
-    reward_mode: "anytime" = -EPE every step, "terminal" = -EPE at the end,
-                 "delta" = drop in EPE every step
+    dataset:   items with "frames" uint8 (T, H, W) and "magnitude" (H, W)
+    estimator: reset() per clip; step(x_t) takes (1, 4, H, W) and returns (u, v, mag) as (3, H, W)
+    control:   codes the agent picks; others use reset=0, exposure=1, threshold=default_threshold
+    reward_mode: "anytime" = -mag_bal every step, "terminal" = -mag_bal at the end,
+                 "delta" = drop in mag_bal every step
 
-    Action: (len(control), H // tile, W // tile) in [0, 1]; exposure/reset are on if > 0.5.
-    Observation (8, H, W): latest bits, mean bits, last exposure, reset, vref,
-                 progress t/T, predicted flow u, v (clipped to +-flow_limit).
+    Action: (len(control), H // tile, W // tile) in [0, 1]; reset/exposure are on if > 0.5,
+            threshold a gives fraction 2^(-8a).
+    Observation (9, H, W): latest bits, mean bits, last reset, exposure, threshold action,
+            progress t/T, predicted magnitude, u, v (clipped).
     """
 
-    def __init__(self, dataset, cfg=None, tile=8, control=CODES, default_vref=0.5,
-                 flow_model=None, reward_mode="anytime", num_frames=None, device="cpu",
-                 flow_limit=10.0):
+    def __init__(self, dataset, estimator, tile=16, control=CODES, default_threshold=0.5,
+                 reward_mode="anytime", noise=None, num_frames=None, device="cpu",
+                 tau=None, pkg=None, mag_limit=4.0, flow_limit=4.0):
         super().__init__()
         if len(dataset) == 0:
             raise ValueError("dataset is empty")
@@ -43,105 +68,120 @@ class CEPEnv(gym.Env):
         if reward_mode not in REWARD_MODES:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
 
+        self.sim = simulator(pkg)
         self.dataset = dataset
-        self.num_frames = num_frames
-        self.cfg = cfg or SensorConfig()
+        self.estimator = estimator
         self.tile = tile
         self.control = tuple(c for c in CODES if c in control)
-        self.default_vref = default_vref
-        self.flow_model = flow_model
+        self.default_threshold = default_threshold
         self.reward_mode = reward_mode
+        self.noise = noise
         self.device = torch.device(device)
-        self.flow_limit = flow_limit
+        self.tau = tau if tau is not None else getattr(estimator, "tau", 0.10)
+        self.mag_limit, self.flow_limit = mag_limit, flow_limit
+        self.lut = (torch.arange(256, dtype=torch.float64) / 255).pow(GAMMA).float().to(self.device)
 
-        T, _, self.H, self.W = dataset[0]["frames"].shape
+        T, self.H, self.W = dataset[0]["frames"].shape
         self.T = T if num_frames is None else min(T, num_frames)
-
         if self.H % tile or self.W % tile:
             raise ValueError(f"tile {tile} must divide the image size {self.H}x{self.W}")
         self.grid = (self.H // tile, self.W // tile)
 
         self.action_space = spaces.Box(0.0, 1.0, (len(self.control), *self.grid), np.float32)
-        low = np.zeros((8, self.H, self.W), np.float32)
-        high = np.ones((8, self.H, self.W), np.float32)
-        low[6:], high[6:] = -flow_limit, flow_limit
+        low = np.zeros((9, self.H, self.W), np.float32)
+        high = np.ones((9, self.H, self.W), np.float32)
+        high[6] = mag_limit
+        low[7:], high[7:] = -flow_limit, flow_limit
         self.observation_space = spaces.Box(low, high, dtype=np.float32)
 
     def decode_action(self, action):
-        """Action -> pixel-level (exposure, reset, vref), each (H, W)."""
-        codes = {"exposure": np.ones((self.H, self.W)),
-                 "reset": np.zeros((self.H, self.W)),
-                 "vref": np.full((self.H, self.W), self.default_vref)}
-
-        action = np.clip(np.asarray(action, dtype=float), 0.0, 1.0)
-
+        """Action -> pixel-level (reset, exposure, fraction), each (H, W)."""
+        values = {"reset": np.zeros(self.grid), "exposure": np.ones(self.grid),
+                  "threshold": np.full(self.grid, self.default_threshold)}
+        action = np.clip(np.asarray(action, dtype=np.float32), 0.0, 1.0)
         for i, name in enumerate(self.control):
-            # expand each tile value to its tile x tile pixels
-            values = np.kron(action[i], np.ones((self.tile, self.tile)))
-            codes[name] = values if name == "vref" else (values > 0.5).astype(float)
-        return codes["exposure"], codes["reset"], codes["vref"]
-
-    def _to_device(self, x):
-        return torch.as_tensor(x, dtype=torch.float32, device=self.device)[None, None]
+            values[name] = action[i]
+        # expand each tile value to its tile x tile pixels
+        up = {k: np.kron(v, np.ones((self.tile, self.tile), np.float32)) for k, v in values.items()}
+        return up["reset"] > 0.5, up["exposure"] > 0.5, to_fraction(up["threshold"])
 
     def _obs(self):
         obs = np.zeros(self.observation_space.shape, np.float32)
-
         if self.t > 0:
-            obs[0] = self.bits[self.t - 1]
-            obs[1] = self.bits[:self.t].mean(axis=0)
+            obs[0] = self.last_bits
+            obs[1] = self.bit_sum / self.t
             obs[2], obs[3], obs[4] = self.last_codes
         obs[5] = self.t / self.T
-        obs[6:] = np.clip(self.pred, -self.flow_limit, self.flow_limit)
+        obs[6] = np.clip(self.pred[2], 0.0, self.mag_limit)
+        obs[7:] = np.clip(self.pred[:2], -self.flow_limit, self.flow_limit)
         return obs
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
-        item = self.dataset[int(self.np_random.integers(len(self.dataset)))]
-        frames = torch.as_tensor(item["frames"], dtype=torch.float32)[:self.T]
-        self.frames = frames.to(self.device)
-        flow = torch.as_tensor(item["flow_uv"], dtype=torch.float32)
-        self.target = flow.reshape(2, self.H, self.W).cpu().numpy()
+        if options and "index" in options:
+            index = int(options["index"]) % len(self.dataset)
+        else:
+            index = int(self.np_random.integers(len(self.dataset)))
+        item = self.dataset[index]
+        frames = torch.as_tensor(np.asarray(item["frames"][:self.T]), device=self.device)
+        self.L = self.lut[frames.long()]
+        self.target = np.asarray(item["magnitude"], np.float32)
 
         self.t = 0
-        self.charge = torch.zeros((1, 1, self.H, self.W), device=self.device)
-        self.offset = chip_offset(self.cfg, self.H, self.W, self.device)
+        self.state = self.sim.sensor_init(1, self.H, self.W, self.device)
         self.generator = torch.Generator(device=self.device).manual_seed(
             int(self.np_random.integers(2**31)))
-        self.bits = np.zeros((self.T, self.H, self.W), dtype=np.uint8)
-        self.last_codes = None
-        self.pred = np.zeros((2, self.H, self.W), np.float32)
-        self.zero_epe = epe(self.pred, self.target)   # error of predicting no motion
-        self.last_epe = self.zero_epe
-        if self.flow_model is not None:
-            self.flow_model.reset()
-        return self._obs(), {"zero_epe": self.zero_epe}
+        if self.noise is not None:
+            g = torch.Generator().manual_seed(self.noise.offset_seed)
+            offset = torch.randn(1, self.H, self.W, generator=g) * self.noise.offset_std
+            self.offset = (offset / self.noise.electrons_per_step).to(self.device)
+        self.bit_sum = np.zeros((self.H, self.W), np.float32)
+        self.last_bits, self.last_codes = None, None
+        self.pred = np.zeros((3, self.H, self.W), np.float32)
+        self.zero_error = mag_bal(self.pred[2], self.target, self.tau)  # error of predicting no motion
+        self.last_error = self.zero_error
+        self.estimator.reset()
+        return self._obs(), {"zero_mag_bal": self.zero_error, "index": index}
 
-    def step(self, action):
-        exposure, reset, vref = self.decode_action(action)
-        e, r, v = self._to_device(exposure), self._to_device(reset), self._to_device(vref)
-        frame = self.frames[self.t][None]
-        self.charge, bit = sensor_step(self.charge, frame, e, r, v,
-                                       self.cfg, self.offset, self.generator)
-        self.bits[self.t] = bit[0, 0].cpu().numpy().astype(np.uint8)
-        self.last_codes = (exposure, reset, vref)
+    def _sense(self, R, E, frac):
+        L_t = self.L[self.t][None]
+        if self.noise is not None and self.noise.shot_noise:
+            e = self.noise.electrons_per_step
+            L_t = torch.poisson(L_t * e, generator=self.generator) / e
+        x_t, self.state = self.sim.sensor_step(self.state, L_t, R, E, frac)
+        if self.noise is not None:
+            S, n = self.state
+            read = torch.randn(S.shape, generator=self.generator, device=self.device)
+            read = read * self.noise.read_noise / self.noise.electrons_per_step
+            x_t[:, 0] = (S + self.offset + read >= frac * n).float()
+        return x_t
+
+    def apply_codes(self, reset, exposure, frac):
+        """One step with pixel-level codes (H, W): reset/exposure bool, threshold fraction."""
+        dev = self.device
+        R = torch.as_tensor(np.asarray(reset, bool), device=dev)[None]
+        E = torch.as_tensor(np.asarray(exposure, bool), device=dev)[None]
+        F = torch.as_tensor(np.asarray(frac, np.float32), device=dev)[None]
+        x_t = self._sense(R, E, F)
+        self.pred = self.estimator.step(x_t).float().cpu().numpy()
+
+        self.last_bits = x_t[0, 0].cpu().numpy()
+        self.bit_sum += self.last_bits
+        self.last_codes = (np.asarray(reset, np.float32), np.asarray(exposure, np.float32),
+                           to_action(np.asarray(frac, np.float32)))
         self.t += 1
 
         terminated = self.t >= self.T
-        reward = 0.0
-        info = {}
-        if self.flow_model is not None:
-            with torch.no_grad():
-                pred = self.flow_model.update(bit, e, r, v)
-            self.pred = torch.as_tensor(pred).reshape(2, self.H, self.W).cpu().numpy()
-            error = epe(self.pred, self.target)
-            if self.reward_mode == "anytime":
-                reward = -error
-            elif self.reward_mode == "delta":
-                reward = self.last_epe - error
-            elif terminated:
-                reward = -error
-            self.last_epe = error
-            info["epe"] = error
-            info["zero_epe"] = self.zero_epe
+        error = mag_bal(self.pred[2], self.target, self.tau)
+        if self.reward_mode == "anytime":
+            reward = -error
+        elif self.reward_mode == "delta":
+            reward = self.last_error - error
+        else:
+            reward = -error if terminated else 0.0
+        self.last_error = error
+        info = {"mag_bal": error, "zero_mag_bal": self.zero_error}
         return self._obs(), float(reward), terminated, False, info
+
+    def step(self, action):
+        return self.apply_codes(*self.decode_action(action))

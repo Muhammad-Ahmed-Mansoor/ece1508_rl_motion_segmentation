@@ -1,36 +1,47 @@
-import csv
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 from gymnasium.utils.env_checker import check_env
 
-from cep_sim import SensorConfig
-from cep_env import CEPEnv, epe
+from estimator import DEFAULT_PKG
 
-TEST_CFG = SensorConfig(electrons_per_step=100, full_well=1000)
+if not (Path(DEFAULT_PKG) / "src" / "simulator.py").is_file():
+    pytest.skip("estimator package not found", allow_module_level=True)
 
-
-class FakeDataset:
-    def __init__(self, frames, flow, n=1):
-        self.frames = torch.as_tensor(frames, dtype=torch.float32)
-        self.flow = torch.as_tensor(flow, dtype=torch.float32)
-        self.n = n
-
-    def __len__(self):
-        return self.n
-
-    def __getitem__(self, i):
-        return {"frames": self.frames, "flow_uv": self.flow}
+from cep_env import CEPEnv, NoiseConfig, mag_bal, to_action, to_fraction
+from cep_rl import ToyDataset
+from estimator import A1Estimator, V2Dataset, simulator
 
 
-def random_dataset(T=8, H=16, W=32, n=3):
-    torch.manual_seed(0)
-    return FakeDataset(torch.rand(T, 1, H, W), torch.zeros(2, H, W), n)
+class FakeEstimator:
+    tau = 0.1
+
+    def reset(self):
+        self.inputs = []
+        self.total = None
+
+    def step(self, x_t):
+        self.inputs.append(x_t.clone())
+        self.total = x_t[0, 0] if self.total is None else self.total + x_t[0, 0]
+        mag = self.total / len(self.inputs)
+        return torch.stack([torch.zeros_like(mag), torch.zeros_like(mag), mag])
 
 
-def make_env(dataset=None, **kw):
-    return CEPEnv(dataset or random_dataset(), cfg=TEST_CFG, tile=8, **kw)
+def make_env(T=8, **kw):
+    return CEPEnv(ToyDataset(n=2, T=T), FakeEstimator(), tile=16, **kw)
+
+
+def run_episode(env, action_fn, seed=0):
+    env.reset(seed=seed, options={"index": 0})
+    rewards, infos, done = [], [], False
+    while not done:
+        _, reward, done, _, info = env.step(action_fn())
+        rewards.append(reward)
+        infos.append(info)
+    return rewards, infos
 
 
 def test_passes_gymnasium_checker():
@@ -38,216 +49,161 @@ def test_passes_gymnasium_checker():
 
 
 def test_episode_length_and_shapes():
-    env = make_env(random_dataset(T=8, H=16, W=32))
+    env = make_env()
     obs, _ = env.reset(seed=0)
-    assert obs.shape == (8, 16, 32)
+    assert obs.shape == (9, 32, 64)
     assert env.action_space.shape == (3, 2, 4)
-    steps, done = 0, False
-    while not done:
-        obs, reward, done, truncated, info = env.step(env.action_space.sample())
-        steps += 1
-    assert steps == 8
+    rewards, _ = run_episode(env, env.action_space.sample)
+    assert len(rewards) == 8
 
 
 def test_num_frames_shortens_the_episode():
-    env = make_env(random_dataset(T=65), num_frames=32)
-    env.reset(seed=0)
-    steps, done = 0, False
-    while not done:
-        _, _, done, _, _ = env.step(env.action_space.sample())
-        steps += 1
-    assert steps == 32
+    env = make_env(T=16, num_frames=5)
+    rewards, _ = run_episode(env, env.action_space.sample)
+    assert len(rewards) == 5
 
 
-def test_tile_action_covers_its_block():
+def test_decode_action_expands_tiles():
     env = make_env()
-    action = np.zeros((3, 2, 4))
-    action[2, 0, 1] = 0.7
-    _, _, vref = env.decode_action(action)
-    assert np.all(vref[0:8, 8:16] == 0.7)
-    assert np.all(vref[8:, :] == 0.0)
+    action = np.zeros(env.action_space.shape, np.float32)
+    action[0, 0, 0] = 1.0
+    action[1] = 1.0
+    action[2, 1, 3] = 1.0
+    reset, exposure, frac = env.decode_action(action)
+    assert reset.shape == exposure.shape == frac.shape == (32, 64)
+    assert reset[:16, :16].all() and not reset[16:].any() and not reset[:, 16:].any()
+    assert exposure.all()
+    assert frac[0, 0] == 1.0 and frac[-1, -1] == pytest.approx(2.0 ** -8)
 
 
-def test_exposure_and_reset_are_thresholded():
-    env = make_env()
-    action = np.full((3, 2, 4), 0.6)
-    action[0] = 0.4
-    exposure, reset, _ = env.decode_action(action)
-    assert exposure.max() == 0 and reset.min() == 1
-
-
-def test_vref_only_control_uses_defaults():
-    env = make_env(control=("vref",))
+def test_threshold_only_control_uses_defaults():
+    env = make_env(control=("threshold",))
     assert env.action_space.shape == (1, 2, 4)
-    exposure, reset, vref = env.decode_action(np.full((1, 2, 4), 0.3))
-    assert exposure.min() == 1 and reset.max() == 0 and np.allclose(vref, 0.3)
+    reset, exposure, frac = env.decode_action(np.full((1, 2, 4), 0.25, np.float32))
+    assert not reset.any() and exposure.all()
+    assert np.allclose(frac, 2.0 ** -2)
 
 
-def test_tile_must_divide_image():
-    with pytest.raises(ValueError):
-        make_env(random_dataset(H=16, W=30))
+def test_fraction_and_action_are_inverse():
+    a = np.linspace(0, 1, 9)
+    assert np.allclose(to_action(to_fraction(a)), a, atol=1e-6)
 
 
-def test_env_bits_match_sensor_physics():
-    env = make_env(FakeDataset(torch.ones(4, 1, 8, 8), torch.zeros(2, 8, 8)))
-    env.reset(seed=0)
-    action = np.array([[[1.0]], [[0.0]], [[0.15]]])
-    firsts = []
-    for _ in range(4):
-        obs, *_ = env.step(action)
-        firsts.append(obs[0, 0, 0])
-    assert firsts == [0, 1, 1, 1]
+def test_mag_bal():
+    target = np.zeros((2, 4), np.float32)
+    target[0] = 1.0
+    assert mag_bal(np.zeros_like(target), target, 0.1) == pytest.approx(0.5)
+    assert mag_bal(np.ones_like(target), target, 0.1) == pytest.approx(0.5)
+    assert mag_bal(target, target, 0.1) == 0.0
+    assert mag_bal(np.full((2, 4), 0.2), np.zeros((2, 4)), 0.1) == pytest.approx(0.2)
 
 
-def test_target_is_the_clip_flow():
-    flow = torch.zeros(2, 8, 16)
-    flow[0, :, :8] = 2.0
-    env = make_env(FakeDataset(torch.ones(4, 1, 8, 16), flow))
+def test_reset_reports_zero_prediction_error():
+    env = make_env()
     _, info = env.reset(seed=0)
-    assert np.array_equal(env.target, flow.numpy())
-    assert info["zero_epe"] == pytest.approx(1.0)
+    assert info["zero_mag_bal"] == pytest.approx(0.5)
 
 
-class FixedFlowModel:
-    def __init__(self, flow):
-        self.flow = torch.as_tensor(flow, dtype=torch.float32)[None]
-        self.calls = 0
-        self.input_shapes = []
-
-    def reset(self):
-        self.calls = 0
-
-    def update(self, bits, exposure, reset, vref):
-        self.calls += 1
-        self.input_shapes = [tuple(x.shape) for x in (bits, exposure, reset, vref)]
-        return self.flow
+def test_anytime_reward_is_minus_error_every_step():
+    env = make_env()
+    rewards, infos = run_episode(env, env.action_space.sample)
+    assert rewards == pytest.approx([-i["mag_bal"] for i in infos])
 
 
-def moving_dataset():
-    flow = torch.zeros(2, 8, 16)
-    flow[0, :, :8] = 2.0
-    return FakeDataset(torch.ones(4, 1, 8, 16), flow)
+def test_terminal_reward_only_at_the_end():
+    env = make_env(reward_mode="terminal")
+    rewards, infos = run_episode(env, env.action_space.sample)
+    assert all(r == 0 for r in rewards[:-1])
+    assert rewards[-1] == pytest.approx(-infos[-1]["mag_bal"])
 
 
-def true_flow():
-    return moving_dataset().flow.numpy()
+def test_delta_rewards_sum_to_total_improvement():
+    env = make_env(reward_mode="delta")
+    rewards, infos = run_episode(env, env.action_space.sample)
+    assert sum(rewards) == pytest.approx(infos[0]["zero_mag_bal"] - infos[-1]["mag_bal"])
 
 
-def half_right_flow():
-    flow = np.zeros((2, 8, 16), np.float32)
-    flow[0, :, :8] = 1.0
-    return flow
+def test_matches_package_simulator():
+    env = make_env()
+    env.reset(seed=0, options={"index": 1})
+    codes = []
+    for _ in range(env.T):
+        codes.append(env.decode_action(env.action_space.sample()))
+        env.apply_codes(*codes[-1])
+    R, E, F = (torch.as_tensor(np.stack(c))[None] for c in zip(*codes))
+    expected = simulator().simulate(env.L[None], R, E, F.float())
+    assert torch.equal(torch.stack(env.estimator.inputs, 1), expected)
 
 
-def run_episode(env):
-    env.reset(seed=0)
-    rewards, done = [], False
+def test_a1_closed_loop_matches_batched_forward():
+    est = A1Estimator()
+    env = CEPEnv(ToyDataset(n=1, T=8), est, tile=16)
+    env.reset(seed=0, options={"index": 0})
+    xs, preds, done = [], [], False
     while not done:
-        _, reward, done, _, info = env.step(env.action_space.sample())
-        rewards.append(reward)
-    return rewards, info
+        codes = env.decode_action(env.action_space.sample())
+        _, _, done, _, _ = env.apply_codes(*codes)
+        preds.append(torch.as_tensor(env.pred))
+        R, E, F = (torch.as_tensor(np.asarray(c))[None] for c in codes)
+        xs.append((R, E, F))
+    from src.models.common import raw_to_uvm
+    R, E, F = (torch.stack(c, 1) for c in zip(*xs))
+    x = simulator().simulate(env.L[None], R, E, F.float())
+    with torch.inference_mode():
+        full = raw_to_uvm(est.model.predict(x, list(range(8))), est.head)[0] * est.scale
+    assert torch.allclose(full, torch.stack(preds), atol=1e-4)
 
 
-def test_epe():
-    a = np.zeros((2, 2, 2))
-    b = np.zeros((2, 2, 2)); b[0] = 3.0; b[1] = 4.0
-    assert epe(a, b) == pytest.approx(5.0)
-    assert epe(a, a) == 0.0
+def test_clean_sensor_is_deterministic():
+    env = make_env()
+    codes = env.decode_action(np.full(env.action_space.shape, 0.3, np.float32))
+    bits = []
+    for seed in (0, 1):
+        env.reset(seed=seed, options={"index": 0})
+        bits.append([env.apply_codes(*codes)[0][0] for _ in range(4)])
+    assert np.array_equal(bits[0], bits[1])
 
 
-def test_no_flow_model_means_zero_reward():
-    rewards, info = run_episode(make_env(moving_dataset()))
-    assert rewards == [0.0] * 4 and "epe" not in info
+def test_noise_changes_bits():
+    clean, noisy = make_env(), make_env(noise=NoiseConfig())
+    codes = clean.decode_action(np.full(clean.action_space.shape, 0.3, np.float32))
+    out = []
+    for env in (clean, noisy):
+        env.reset(seed=0, options={"index": 0})
+        out.append(np.stack([env.apply_codes(*codes)[0][0] for _ in range(8)]))
+    assert out[0].shape == out[1].shape
+    assert not np.array_equal(out[0], out[1])
 
 
-def test_flow_model_gets_torch_inputs():
-    model = FixedFlowModel(true_flow())
-    env = make_env(moving_dataset(), flow_model=model)
+def test_fixed_offset_is_the_same_chip_every_episode():
+    env = make_env(noise=NoiseConfig(offset_std=10.0))
     env.reset(seed=0)
-    env.step(env.action_space.sample())
-    assert model.input_shapes == [(1, 1, 8, 16)] * 4
+    first = env.offset.clone()
+    env.reset(seed=5)
+    assert torch.equal(first, env.offset)
 
 
-def test_anytime_reward_is_minus_epe_every_step():
-    env = make_env(moving_dataset(), flow_model=FixedFlowModel(half_right_flow()))
-    rewards, info = run_episode(env)
-    assert rewards == pytest.approx([-0.5] * 4)
-    assert info["epe"] == pytest.approx(0.5)
+def test_v2_dataset_reads_clips_and_skips_exclusions(tmp_path):
+    rows = []
+    for i in range(3):
+        np.savez(tmp_path / f"c{i}.npz", frames=np.full((65, 4, 8), i, np.uint8),
+                 motion_magnitude=np.full((4, 8), i, np.float16),
+                 flow_uv=np.zeros((4, 8, 2), np.float16))
+        rows.append({"file": f"c{i}.npz", "clip_id": f"c{i}", "alias": "a", "split": "train"})
+    pd.DataFrame(rows).to_csv(tmp_path / "train.csv", index=False)
+    pd.DataFrame({"clip_id": ["c1"], "reason": ["x"]}).to_csv(tmp_path / "ex.csv", index=False)
+    ds = V2Dataset("train", processed=tmp_path, exclusions=tmp_path / "ex.csv")
+    assert len(ds) == 2 and ds.clip_ids == ["c0", "c2"]
+    item = ds[1]
+    assert item["frames"].shape == (65, 4, 8) and item["frames"].dtype == np.uint8
+    assert item["magnitude"].dtype == np.float32 and item["magnitude"][0, 0] == 2
+    assert item["flow_uv"].shape == (2, 4, 8)
 
 
-def test_perfect_prediction_gets_zero_penalty():
-    model = FixedFlowModel(true_flow())
-    rewards, _ = run_episode(make_env(moving_dataset(), flow_model=model))
-    assert rewards == [0.0] * 4 and model.calls == 4
-
-
-def test_terminal_reward_only_at_last_step():
-    env = make_env(moving_dataset(), flow_model=FixedFlowModel(half_right_flow()),
-                   reward_mode="terminal")
-    rewards, _ = run_episode(env)
-    assert rewards[:3] == [0.0] * 3 and rewards[3] == pytest.approx(-0.5)
-
-
-def test_delta_reward_adds_up_to_total_improvement():
-    env = make_env(moving_dataset(), flow_model=FixedFlowModel(half_right_flow()),
-                   reward_mode="delta")
-    rewards, info = run_episode(env)
-    assert sum(rewards) == pytest.approx(info["zero_epe"] - info["epe"]) == pytest.approx(0.5)
-
-
-def test_prediction_is_in_observation():
-    env = make_env(moving_dataset(), flow_model=FixedFlowModel(true_flow()))
-    env.reset(seed=0)
-    obs, *_ = env.step(env.action_space.sample())
-    assert np.array_equal(obs[6:], true_flow())
-
-
-def test_bad_reward_mode_raises():
+def test_bad_arguments_raise():
+    with pytest.raises(ValueError):
+        make_env(control=("vref",))
     with pytest.raises(ValueError):
         make_env(reward_mode="iou")
-
-
-def test_checker_passes_with_flow_model():
-    check_env(make_env(moving_dataset(), flow_model=FixedFlowModel(true_flow())),
-              skip_render_check=True)
-
-
-def test_works_with_i2dataset(tmp_path):
-    from dataset_prep.i2_dataset import I2Dataset
-
-    (tmp_path / "clips").mkdir()
-    with open(tmp_path / "train.csv", "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["file", "clip_id", "alias", "source_file",
-                                               "first_frame", "p90_motion"])
-        writer.writeheader()
-        for i in range(2):
-            name = f"clips/clip_{i}.npz"
-            flow = np.zeros((16, 32, 2), np.float32)
-            flow[:, :8, 0] = 2.0
-            np.savez_compressed(tmp_path / name,
-                                frames=np.full((65, 16, 32), 255, np.uint8),
-                                motion_magnitude=np.linalg.norm(flow, axis=2),
-                                flow_uv=flow)
-            writer.writerow({"file": name, "clip_id": i, "alias": "fake",
-                             "source_file": "fake.mp4", "first_frame": 0,
-                             "p90_motion": 2.0})
-
-    dataset = I2Dataset(split="train", data_dir=tmp_path)
-    env = CEPEnv(dataset, cfg=TEST_CFG, tile=8, num_frames=8)
-    check_env(env, skip_render_check=True)
-    env.reset(seed=0)
-    assert np.all(env.target[0, :, :8] == 2.0) and np.all(env.target[:, :, 8:] == 0)
-    steps, done = 0, False
-    while not done:
-        _, _, done, _, _ = env.step(env.action_space.sample())
-        steps += 1
-    assert steps == 8
-
-
-def test_large_predictions_are_clipped_in_observation_only():
-    big = true_flow() * 100
-    env = make_env(moving_dataset(), flow_model=FixedFlowModel(big), flow_limit=10.0)
-    env.reset(seed=0)
-    obs, reward, *_ = env.step(env.action_space.sample())
-    assert obs[6:].max() == 10.0
-    assert reward == pytest.approx(-epe(big, true_flow()))
+    with pytest.raises(ValueError):
+        CEPEnv(ToyDataset(n=1), FakeEstimator(), tile=24)

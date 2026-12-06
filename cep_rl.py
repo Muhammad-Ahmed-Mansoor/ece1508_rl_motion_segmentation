@@ -1,16 +1,15 @@
 import numpy as np
-import torch
 from torch import nn
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
-from cep_sim import SensorConfig
+from cep_env import NoiseConfig, to_fraction
 
-# Placeholder noise levels for the robustness experiments (electrons)
-NOISY_SENSOR = SensorConfig(shot_noise=True, read_noise_std=20.0, offset_std=10.0)
+# Assumed noise levels for the robustness experiments (electrons)
+NOISY_SENSOR = NoiseConfig(shot_noise=True, read_noise=20.0, offset_std=10.0)
 
 
 class CEPFeatureExtractor(BaseFeaturesExtractor):
-    """Small CNN that turns the (8, H, W) observation into a feature vector."""
+    """Small CNN that turns the (C, H, W) observation into a feature vector."""
 
     def __init__(self, observation_space, features_dim=256):
         super().__init__(observation_space, features_dim)
@@ -28,43 +27,23 @@ class CEPFeatureExtractor(BaseFeaturesExtractor):
         return self.linear(self.cnn(obs))
 
 
-class BitRateFlowModel:
-    """Placeholder flow model until the real one is ready.
-
-    Predicts u = scale * (fraction of 1-bits so far) and v = 0. It has no
-    learning; it only gives the agent a reward that depends on its codes,
-    so the training pipeline can be tested end to end.
-    """
-
-    def __init__(self, scale=1.0):
-        self.scale = scale
-
-    def reset(self):
-        self.count = None
-        self.ones = None
-
-    def update(self, bits, exposure, reset, vref):
-        if self.ones is None:
-            self.ones = torch.zeros_like(bits)
-            self.count = 0
-        self.ones = self.ones + bits
-        self.count += 1
-        u = self.scale * self.ones / self.count
-        return torch.cat([u, torch.zeros_like(u)], dim=1)
-
-
 class ToyDataset:
-    """Synthetic clips for testing the pipeline: the left half of the image
-    moves right at 1 px per frame, the right half is still."""
+    """Synthetic clips for quick checks: the left half is a texture moving right
+    at 1 px per frame, the right half is still."""
 
-    def __init__(self, n=8, T=16, H=32, W=64, seed=0):
-        gen = torch.Generator().manual_seed(seed)
+    def __init__(self, n=4, T=16, H=32, W=64, seed=0):
+        rng = np.random.default_rng(seed)
         self.items = []
         for _ in range(n):
-            frames = torch.rand(T, 1, H, W, generator=gen) * 0.5 + 0.25
-            flow = torch.zeros(2, H, W)
-            flow[0, :, : W // 2] = 1.0
-            self.items.append({"frames": frames, "flow_uv": flow})
+            texture = rng.integers(40, 220, (H, W + T), dtype=np.uint8)
+            frames = np.repeat(texture[None, :, T:], T, axis=0)
+            for t in range(T):
+                frames[t, :, : W // 2] = texture[:, T - t: T - t + W // 2]
+            magnitude = np.zeros((H, W), np.float32)
+            magnitude[:, : W // 2] = 1.0
+            flow = np.zeros((2, H, W), np.float32)
+            flow[0] = magnitude
+            self.items.append({"frames": frames, "magnitude": magnitude, "flow_uv": flow})
 
     def __len__(self):
         return len(self.items)
@@ -73,58 +52,84 @@ class ToyDataset:
         return self.items[i]
 
 
-def run_policy(env, act, episodes=5, seed=0):
-    """Run act(obs) -> action for a few episodes.
+class AgentPolicy:
+    """Wraps a trained SB3 model so it returns pixel-level codes."""
 
-    Returns the mean episode return and the mean EPE at every step.
-    """
-    returns, epes = [], []
-    for k in range(episodes):
-        obs, _ = env.reset(seed=seed + k)
-        total, per_step, done = 0.0, [], False
-        while not done:
-            obs, reward, done, _, info = env.step(act(obs))
-            total += reward
-            per_step.append(info.get("epe", np.nan))
-        returns.append(total)
-        epes.append(per_step)
-    return float(np.mean(returns)), np.mean(epes, axis=0)
+    def __init__(self, model, env):
+        self.model, self.env = model, env
 
+    def reset(self, seed):
+        pass
+
+    def __call__(self, obs):
+        action, _ = self.model.predict(obs, deterministic=True)
+        return self.env.decode_action(action)
 
 
 class Baseline:
-    """Hand-designed code schedule, used as act(obs) in run_policy.
-
-    Exposure is always on and reset always off; only Vref changes:
-      "fixed":  the same Vref everywhere, every step
-      "cyclic": Vref steps through `levels` one step at a time, then repeats
-      "random": every tile gets a random Vref every step
+    """Hand-designed per-pixel code schedules, following the estimator's code sets:
+      "random": the estimator's training policy (per clip p, q; R ~ Bern(p), E ~ Bern(q),
+                fraction 2^(-8u))
+      "ref8":   reset every 8 steps, always exposed, per-pixel phase into 8 threshold levels
+      "sweep":  fixed reset rate, always exposed, random fraction 2^(-8u)
+      "fixed":  always exposed, never reset, one fraction everywhere
     """
 
-    def __init__(self, env, kind, vref=0.5, levels=(0.1, 0.3, 0.5, 0.7, 0.9), seed=0):
-        if kind not in ("fixed", "cyclic", "random"):
-            raise ValueError("kind must be 'fixed', 'cyclic' or 'random'")
-        self.kind, self.vref, self.levels = kind, vref, levels
-        self.T = env.T
-        self.control = env.control
-        self.grid = env.action_space.shape[1:]
+    KINDS = ("random", "ref8", "sweep", "fixed")
+
+    def __init__(self, env, kind, reset_rate=1 / 8, threshold=0.5):
+        if kind not in self.KINDS:
+            raise ValueError(f"kind must be one of {self.KINDS}")
+        self.kind, self.reset_rate, self.threshold = kind, reset_rate, threshold
+        self.shape = (env.H, env.W)
+        self.phase = np.random.default_rng(8888).integers(0, 8, self.shape)
+        self.reset(0)
+
+    def reset(self, seed):
         self.rng = np.random.default_rng(seed)
+        self.t = 0
+        u = self.rng.random(4)
+        self.p = 0.0 if u[0] < 0.2 else 0.5 * u[1]
+        self.q = 1.0 if u[2] < 0.5 else 0.5 + 0.5 * u[3]
 
     def __call__(self, obs):
-        if self.kind == "fixed":
-            vref = np.full(self.grid, self.vref)
-        elif self.kind == "cyclic":
-            t = int(round(obs[5, 0, 0] * self.T))
-            vref = np.full(self.grid, self.levels[t % len(self.levels)])
-        else:
-            vref = self.rng.random(self.grid)
-        codes = {"exposure": np.ones(self.grid), "reset": np.zeros(self.grid), "vref": vref}
-        return np.stack([codes[name] for name in self.control]).astype(np.float32)
+        t, shape = self.t, self.shape
+        self.t += 1
+        ones = np.ones(shape, bool)
+        if self.kind == "random":
+            u = self.rng.random((3, *shape))
+            return u[0] < self.p, u[1] < self.q, to_fraction(u[2])
+        if self.kind == "ref8":
+            k = (t % 8 + self.phase) % 8 + 1
+            return np.full(shape, t % 8 == 0), ones, (2.0 ** (-k / 2)).astype(np.float32)
+        if self.kind == "sweep":
+            u = self.rng.random((2, *shape))
+            return u[0] < self.reset_rate, ones, to_fraction(u[1])
+        return np.zeros(shape, bool), ones, np.full(shape, to_fraction(self.threshold), np.float32)
 
 
-def load_dataset(toy=False, split="train", resolution="128x64", num_frames=None):
-    """ToyDataset for quick checks, otherwise I2Dataset."""
+def run_policy(env, policy, episodes=5, seed=0):
+    """Run policy(obs) -> (reset, exposure, fraction) on clips 0..episodes-1.
+
+    Returns the mean episode return and the mean mag_bal at every step.
+    """
+    returns, curves = [], []
+    for k in range(episodes):
+        obs, _ = env.reset(seed=seed + k, options={"index": k})
+        policy.reset(seed + k)
+        total, curve, done = 0.0, [], False
+        while not done:
+            obs, reward, done, _, info = env.apply_codes(*policy(obs))
+            total += reward
+            curve.append(info["mag_bal"])
+        returns.append(total)
+        curves.append(curve)
+    return float(np.mean(returns)), np.mean(curves, axis=0)
+
+
+def load_dataset(toy=False, split="train", pkg=None):
+    """ToyDataset for quick checks, otherwise the v2 clips from the estimator package."""
     if toy:
-        return ToyDataset(n=8, T=num_frames or 16)
-    from dataset_prep.i2_dataset import I2Dataset
-    return I2Dataset(split=split, resolution=resolution)
+        return ToyDataset()
+    from estimator import V2Dataset
+    return V2Dataset(split, pkg)

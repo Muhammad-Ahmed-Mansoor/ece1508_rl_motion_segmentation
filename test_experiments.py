@@ -1,16 +1,23 @@
 import argparse
+from pathlib import Path
 
+import pytest
 from stable_baselines3 import A2C, PPO
 
+from estimator import A1_CKPT, DEFAULT_PKG
+
+if not (Path(DEFAULT_PKG) / "src" / "simulator.py").is_file():
+    pytest.skip("estimator package not found", allow_module_level=True)
+
 from cep_env import CEPEnv
-from cep_rl import CEPFeatureExtractor, BitRateFlowModel, ToyDataset
+from cep_rl import Baseline, CEPFeatureExtractor, ToyDataset
 from evaluate import CONDITIONS, evaluate_all, plot_curves
+from test_cep_env import FakeEstimator
 from train import build_env
 
 
-def make_env(cfg):
-    return CEPEnv(ToyDataset(n=2, T=8, H=32, W=64), cfg=cfg, tile=16, control=("vref",),
-                  flow_model=BitRateFlowModel())
+def make_env(noise):
+    return CEPEnv(ToyDataset(n=2, T=8), FakeEstimator(), tile=16, noise=noise)
 
 
 def tiny_model(algo):
@@ -21,11 +28,15 @@ def tiny_model(algo):
     return model.learn(total_timesteps=16)
 
 
-def test_build_env_from_train_args():
-    args = argparse.Namespace(toy=True, resolution="128x64", num_frames=8, vref_only=True,
-                              noise=True, tile=16, reward_mode="anytime", sim_device="cpu")
+def test_build_env_uses_the_a1_estimator():
+    args = argparse.Namespace(toy=True, pkg=DEFAULT_PKG, ckpt=A1_CKPT, env_device="cpu",
+                              tile=16, control="threshold", reward_mode="anytime", num_frames=4)
     env = build_env(args)
-    assert env.control == ("vref",) and env.T == 8 and env.cfg.shot_noise
+    assert env.control == ("threshold",) and env.T == 4
+    assert type(env.estimator).__name__ == "A1Estimator"
+    env.reset(seed=0)
+    _, reward, *_ = env.step(env.action_space.sample())
+    assert reward < 0
 
 
 def test_evaluate_all_covers_baselines_agents_and_conditions():
@@ -33,9 +44,9 @@ def test_evaluate_all_covers_baselines_agents_and_conditions():
     results = evaluate_all(make_env, agents, episodes=2)
     assert set(results) == set(CONDITIONS)
     for res in results.values():
-        assert set(res["methods"]) == {"fixed", "cyclic", "random", "PPO", "A2C"}
-        assert all(len(m["epe_curve"]) == 8 for m in res["methods"].values())
-        assert res["zero_epe"] > 0
+        assert set(res["methods"]) == set(Baseline.KINDS) | {"PPO", "A2C"}
+        assert all(len(m["curve"]) == 8 for m in res["methods"].values())
+        assert res["zero_mag_bal"] > 0
 
 
 def test_plot_curves_writes_png(tmp_path):
