@@ -223,6 +223,30 @@ def test_v2_dataset_reads_clips_and_skips_exclusions(tmp_path):
     assert item["flow_uv"].shape == (2, 4, 8)
 
 
+def test_relative_reward_is_zero_for_the_middle_action():
+    env = make_env(relative=True)
+    rewards, infos = run_episode(env, lambda: np.zeros(env.action_space.shape, np.float32))
+    assert rewards == pytest.approx([0.0] * len(rewards), abs=1e-12)
+    assert all(i["mag_bal"] == i["ref_mag_bal"] for i in infos)
+
+
+def test_relative_reward_is_improvement_over_middle():
+    env = make_env(relative=True)
+    rewards, infos = run_episode(env, env.action_space.sample)
+    assert rewards == pytest.approx([i["ref_mag_bal"] - i["mag_bal"] for i in infos])
+
+
+def test_reference_does_not_change_the_agent_episode():
+    errors = []
+    for relative in (False, True):
+        env = make_env(relative=relative, noise=NoiseConfig())
+        actions = np.random.default_rng(0).uniform(-1, 1, (env.T, *env.action_space.shape))
+        it = iter(actions.astype(np.float32))
+        _, infos = run_episode(env, lambda: next(it))
+        errors.append([i["mag_bal"] for i in infos])
+    assert errors[0] == errors[1]
+
+
 def test_bad_arguments_raise():
     with pytest.raises(ValueError):
         make_env(control=("vref",))

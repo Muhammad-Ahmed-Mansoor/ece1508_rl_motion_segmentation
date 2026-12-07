@@ -24,7 +24,8 @@ def build_env(args, split="train", noise=None):
     dataset = load_dataset(args.toy, split, args.pkg)
     estimator = A1Estimator(args.pkg, args.ckpt, args.env_device)
     return CEPEnv(dataset, estimator, tile=args.tile, control=CONTROLS[args.control],
-                  reward_mode=args.reward_mode, noise=noise, num_frames=args.num_frames,
+                  reward_mode=args.reward_mode, relative=getattr(args, "relative", False),
+                  noise=noise, num_frames=args.num_frames,
                   device=args.env_device, pkg=args.pkg)
 
 
@@ -36,6 +37,8 @@ def add_env_args(p):
     p.add_argument("--control", choices=CONTROLS, default="all")
     p.add_argument("--num-frames", type=int, default=None)
     p.add_argument("--reward-mode", default="anytime")
+    p.add_argument("--relative", action="store_true",
+                   help="reward = improvement over the middle policy on the same clip")
     p.add_argument("--env-device", default="cpu", help="where the sensor and estimator run")
 
 

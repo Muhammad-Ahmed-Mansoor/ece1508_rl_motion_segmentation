@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass
 
 import numpy as np
@@ -10,6 +11,7 @@ from estimator import simulator
 CODES = ("reset", "exposure", "threshold")
 REWARD_MODES = ("anytime", "terminal", "delta")
 LOG_OCTAVES = 8.0
+MIDDLE = (0.25, 0.75, 0.5)
 GAMMA = 2.2
 
 
@@ -50,6 +52,9 @@ class CEPEnv(gym.Env):
                training threshold distribution
     reward_mode: "anytime" = -mag_bal every step, "terminal" = -mag_bal at the end,
                  "delta" = drop in mag_bal every step
+    relative:  if True, the reward is the agent's reward minus that of the middle policy
+               (p, q, c = 0.25, 0.75, 0.5) run on the same clip with the same random draws
+               and its own sensor and estimator state
 
     Action: (len(control), H // tile, W // tile) in [-1, 1]. Per tile it sets the code
             statistics, and every pixel then draws its own codes, as in the estimator's
@@ -61,7 +66,7 @@ class CEPEnv(gym.Env):
     """
 
     def __init__(self, dataset, estimator, tile=16, control=CODES,
-                 reward_mode="anytime", noise=None, num_frames=None, device="cpu",
+                 reward_mode="anytime", relative=False, noise=None, num_frames=None, device="cpu",
                  tau=None, pkg=None, mag_limit=4.0, flow_limit=4.0):
         super().__init__()
         if len(dataset) == 0:
@@ -78,6 +83,8 @@ class CEPEnv(gym.Env):
         self.tile = tile
         self.control = tuple(c for c in CODES if c in control)
         self.reward_mode = reward_mode
+        self.relative = relative
+        self.ref_estimator = copy.copy(estimator) if relative else None
         self.noise = noise
         self.device = torch.device(device)
         self.tau = tau if tau is not None else getattr(estimator, "tau", 0.10)
@@ -97,9 +104,13 @@ class CEPEnv(gym.Env):
         low[7:], high[7:] = -flow_limit, flow_limit
         self.observation_space = spaces.Box(low, high, dtype=np.float32)
 
-    def decode_action(self, action):
+    def _draw(self, p, q, c, u):
+        threshold = np.clip(c + u[2] - 0.5, 0.0, 1.0)
+        return u[0] < p, u[1] < q, to_fraction(threshold)
+
+    def decode_action(self, action, u=None):
         """Action -> per-pixel (reset, exposure, fraction), each (H, W), drawn from the
-        per-tile statistics the action sets."""
+        per-tile statistics the action sets. u: optional (3, H, W) uniform draws."""
         s = (np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0) + 1) / 2
         stats = {"reset": np.zeros(self.grid), "exposure": np.ones(self.grid),
                  "threshold": np.full(self.grid, 0.5)}
@@ -109,9 +120,9 @@ class CEPEnv(gym.Env):
             stats[name] = low + width * s[i]
         # expand each tile value to its tile x tile pixels
         p, q, c = (np.kron(stats[k], np.ones((self.tile, self.tile))) for k in CODES)
-        u = self.np_random.random((3, self.H, self.W))
-        threshold = np.clip(c + u[2] - 0.5, 0.0, 1.0)
-        return u[0] < p, u[1] < q, to_fraction(threshold)
+        if u is None:
+            u = self.np_random.random((3, self.H, self.W))
+        return self._draw(p, q, c, u)
 
     def _obs(self):
         obs = np.zeros(self.observation_space.shape, np.float32)
@@ -137,8 +148,8 @@ class CEPEnv(gym.Env):
 
         self.t = 0
         self.state = self.sim.sensor_init(1, self.H, self.W, self.device)
-        self.generator = torch.Generator(device=self.device).manual_seed(
-            int(self.np_random.integers(2**31)))
+        noise_seed = int(self.np_random.integers(2**31))
+        self.generator = torch.Generator(device=self.device).manual_seed(noise_seed)
         if self.noise is not None:
             g = torch.Generator().manual_seed(self.noise.offset_seed)
             offset = torch.randn(1, self.H, self.W, generator=g) * self.noise.offset_std
@@ -146,31 +157,43 @@ class CEPEnv(gym.Env):
         self.bit_sum = np.zeros((self.H, self.W), np.float32)
         self.last_bits, self.last_codes = None, None
         self.pred = np.zeros((3, self.H, self.W), np.float32)
-        self.zero_error = mag_bal(self.pred[2], self.target, self.tau)
+        self.zero_error = mag_bal(self.pred[2], self.target, self.tau)  # error of predicting no motion
         self.last_error = self.zero_error
         self.estimator.reset()
+        if self.relative:
+            self.ref_state = self.sim.sensor_init(1, self.H, self.W, self.device)
+            self.ref_generator = torch.Generator(device=self.device).manual_seed(noise_seed)
+            self.ref_last_error = self.zero_error
+            self.ref_estimator.reset()
         return self._obs(), {"zero_mag_bal": self.zero_error, "index": index}
 
-    def _sense(self, R, E, frac):
+    def _sense(self, codes, state, generator):
+        dev = self.device
+        R = torch.as_tensor(np.asarray(codes[0], bool), device=dev)[None]
+        E = torch.as_tensor(np.asarray(codes[1], bool), device=dev)[None]
+        frac = torch.as_tensor(np.asarray(codes[2], np.float32), device=dev)[None]
         L_t = self.L[self.t][None]
         if self.noise is not None and self.noise.shot_noise:
             e = self.noise.electrons_per_step
-            L_t = torch.poisson(L_t * e, generator=self.generator) / e
-        x_t, self.state = self.sim.sensor_step(self.state, L_t, R, E, frac)
+            L_t = torch.poisson(L_t * e, generator=generator) / e
+        x_t, state = self.sim.sensor_step(state, L_t, R, E, frac)
         if self.noise is not None:
-            S, n = self.state
-            read = torch.randn(S.shape, generator=self.generator, device=self.device)
+            S, n = state
+            read = torch.randn(S.shape, generator=generator, device=dev)
             read = read * self.noise.read_noise / self.noise.electrons_per_step
             x_t[:, 0] = (S + self.offset + read >= frac * n).float()
-        return x_t
+        return x_t, state
+
+    def _reward(self, error, last_error, terminated):
+        if self.reward_mode == "anytime":
+            return -error
+        if self.reward_mode == "delta":
+            return last_error - error
+        return -error if terminated else 0.0
 
     def apply_codes(self, reset, exposure, frac):
         """One step with pixel-level codes (H, W): reset/exposure bool, threshold fraction."""
-        dev = self.device
-        R = torch.as_tensor(np.asarray(reset, bool), device=dev)[None]
-        E = torch.as_tensor(np.asarray(exposure, bool), device=dev)[None]
-        F = torch.as_tensor(np.asarray(frac, np.float32), device=dev)[None]
-        x_t = self._sense(R, E, F)
+        x_t, self.state = self._sense((reset, exposure, frac), self.state, self.generator)
         self.pred = self.estimator.step(x_t).float().cpu().numpy()
 
         self.last_bits = x_t[0, 0].cpu().numpy()
@@ -181,15 +204,21 @@ class CEPEnv(gym.Env):
 
         terminated = self.t >= self.T
         error = mag_bal(self.pred[2], self.target, self.tau)
-        if self.reward_mode == "anytime":
-            reward = -error
-        elif self.reward_mode == "delta":
-            reward = self.last_error - error
-        else:
-            reward = -error if terminated else 0.0
+        reward = self._reward(error, self.last_error, terminated)
         self.last_error = error
         info = {"mag_bal": error, "zero_mag_bal": self.zero_error}
         return self._obs(), float(reward), terminated, False, info
 
     def step(self, action):
-        return self.apply_codes(*self.decode_action(action))
+        if not self.relative:
+            return self.apply_codes(*self.decode_action(action))
+        u = self.np_random.random((3, self.H, self.W))
+        x_ref, self.ref_state = self._sense(self._draw(*MIDDLE, u), self.ref_state, self.ref_generator)
+        ref_pred = self.ref_estimator.step(x_ref).float().cpu().numpy()
+        ref_error = mag_bal(ref_pred[2], self.target, self.tau)
+        ref_reward = self._reward(ref_error, self.ref_last_error, self.t + 1 >= self.T)
+        self.ref_last_error = ref_error
+
+        obs, reward, terminated, truncated, info = self.apply_codes(*self.decode_action(action, u))
+        info["ref_mag_bal"] = ref_error
+        return obs, reward - ref_reward, terminated, truncated, info
