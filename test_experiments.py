@@ -53,3 +53,14 @@ def test_plot_curves_writes_png(tmp_path):
     results = evaluate_all(make_env, {}, episodes=1)
     plot_curves(results, tmp_path / "curves.png")
     assert (tmp_path / "curves.png").stat().st_size > 0
+
+
+def test_sweep_changes_one_statistic_at_a_time(tmp_path):
+    from sweep import MIDDLE, configs, plot_sweep, run_sweep
+    cfgs = configs()
+    assert len(cfgs) == 8 and MIDDLE in cfgs
+    assert all(sum(c[k] != MIDDLE[k] for k in MIDDLE) <= 1 for c in cfgs)
+    results = run_sweep(make_env(None), episodes=1)
+    assert len(results["configs"]) == 8 and results["random"] > 0
+    plot_sweep(results, tmp_path / "sweep.png")
+    assert (tmp_path / "sweep.png").stat().st_size > 0

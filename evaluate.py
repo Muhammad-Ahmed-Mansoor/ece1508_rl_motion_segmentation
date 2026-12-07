@@ -18,7 +18,7 @@ from cep_rl import AgentPolicy, Baseline, NOISY_SENSOR, run_policy
 from train import add_env_args, build_env
 
 CONDITIONS = {"clean sensor": None, "noisy sensor": NOISY_SENSOR}
-COLORS = {"random": "#2a78d6", "ref8": "#eb6834", "sweep": "#1baf7a", "fixed": "#7a6fd0",
+COLORS = {"random": "#2a78d6", "ref8": "#eb6834", "sweep": "#1baf7a", "fixed": "#7a6fd0", "middle": "#8a8f98",
           "PPO": "#eda100", "A2C": "#e87ba4"}
 
 

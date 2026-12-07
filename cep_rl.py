@@ -4,7 +4,7 @@ from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
 from cep_env import NoiseConfig, to_fraction
 
-# Assumed noise levels for the robustness experiments (electrons)
+# Placeholder noise levels for the robustness experiments (electrons)
 NOISY_SENSOR = NoiseConfig(shot_noise=True, read_noise=20.0, offset_std=10.0)
 
 
@@ -73,14 +73,18 @@ class Baseline:
       "ref8":   reset every 8 steps, always exposed, per-pixel phase into 8 threshold levels
       "sweep":  fixed reset rate, always exposed, random fraction 2^(-8u)
       "fixed":  always exposed, never reset, one fraction everywhere
+      "middle": fixed statistics everywhere: reset probability p, exposure probability q,
+                threshold u ~ U(c - 0.5, c + 0.5) clipped to [0, 1]; the defaults are the
+                untrained agent's codes
     """
 
-    KINDS = ("random", "ref8", "sweep", "fixed")
+    KINDS = ("random", "ref8", "sweep", "fixed", "middle")
 
-    def __init__(self, env, kind, reset_rate=1 / 8, threshold=0.5):
+    def __init__(self, env, kind, reset_rate=1 / 8, threshold=0.5, p=0.25, q=0.75, c=0.5):
         if kind not in self.KINDS:
             raise ValueError(f"kind must be one of {self.KINDS}")
         self.kind, self.reset_rate, self.threshold = kind, reset_rate, threshold
+        self.stats = (p, q, c)
         self.shape = (env.H, env.W)
         self.phase = np.random.default_rng(8888).integers(0, 8, self.shape)
         self.reset(0)
@@ -102,6 +106,10 @@ class Baseline:
         if self.kind == "ref8":
             k = (t % 8 + self.phase) % 8 + 1
             return np.full(shape, t % 8 == 0), ones, (2.0 ** (-k / 2)).astype(np.float32)
+        if self.kind == "middle":
+            p, q, c = self.stats
+            u = self.rng.random((3, *shape))
+            return u[0] < p, u[1] < q, to_fraction(np.clip(c + u[2] - 0.5, 0.0, 1.0))
         if self.kind == "sweep":
             u = self.rng.random((2, *shape))
             return u[0] < self.reset_rate, ones, to_fraction(u[1])

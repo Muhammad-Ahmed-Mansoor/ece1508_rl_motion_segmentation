@@ -10,7 +10,7 @@ from estimator import DEFAULT_PKG
 if not (Path(DEFAULT_PKG) / "src" / "simulator.py").is_file():
     pytest.skip("estimator package not found", allow_module_level=True)
 
-from cep_env import CEPEnv
+from cep_env import CEPEnv, to_action
 from cep_rl import AgentPolicy, Baseline, CEPFeatureExtractor, ToyDataset, run_policy
 from test_cep_env import FakeEstimator
 
@@ -76,6 +76,19 @@ def test_sweep_and_fixed_never_turn_exposure_off():
         assert all(policy(None)[1].all() for _ in range(8))
     reset, _, frac = Baseline(env, "fixed", threshold=0.25)(None)
     assert not reset.any() and np.allclose(frac, 2.0 ** -2)
+
+
+def test_middle_baseline_matches_the_zero_action_statistics():
+    env = toy_env()
+    reset, exposure, _ = Baseline(env, "middle")(None)
+    assert 0.2 < reset.mean() < 0.3 and 0.7 < exposure.mean() < 0.8
+
+
+def test_middle_baseline_takes_custom_statistics():
+    env = toy_env()
+    reset, exposure, frac = Baseline(env, "middle", p=0.0, q=1.0, c=1.0)(None)
+    assert not reset.any() and exposure.all()
+    assert (to_action(frac) >= 0.5 - 1e-6).all()
 
 
 def test_unknown_baseline_raises():
