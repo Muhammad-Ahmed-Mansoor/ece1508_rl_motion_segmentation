@@ -56,7 +56,8 @@ class CEPEnv(gym.Env):
                (p, q, c = 0.25, 0.75, 0.5) run on the same clip with the same random draws
                and its own sensor and estimator state
 
-    Action: (len(control), H // tile, W // tile) in [-1, 1]. Per tile it sets the code
+    Action: (len(control), H // tile, W // tile) in [-1, 1], or (len(control), 1, 1) with
+            tile=0 (one setting for the whole frame). Per tile it sets the code
             statistics, and every pixel then draws its own codes, as in the estimator's
             training policy: reset probability in [0, 0.5], exposure probability in [0.5, 1],
             and threshold u ~ U(c - 0.5, c + 0.5) clipped to [0, 1], fraction 2^(-8u).
@@ -93,9 +94,12 @@ class CEPEnv(gym.Env):
 
         T, self.H, self.W = dataset[0]["frames"].shape
         self.T = T if num_frames is None else min(T, num_frames)
-        if self.H % tile or self.W % tile:
+        if tile == 0:
+            self.grid = (1, 1)
+        elif self.H % tile or self.W % tile:
             raise ValueError(f"tile {tile} must divide the image size {self.H}x{self.W}")
-        self.grid = (self.H // tile, self.W // tile)
+        else:
+            self.grid = (self.H // tile, self.W // tile)
 
         self.action_space = spaces.Box(-1.0, 1.0, (len(self.control), *self.grid), np.float32)
         low = np.zeros((9, self.H, self.W), np.float32)
@@ -119,7 +123,8 @@ class CEPEnv(gym.Env):
             low, width = scale[name]
             stats[name] = low + width * s[i]
         # expand each tile value to its tile x tile pixels
-        p, q, c = (np.kron(stats[k], np.ones((self.tile, self.tile))) for k in CODES)
+        block = np.ones((self.H // self.grid[0], self.W // self.grid[1]))
+        p, q, c = (np.kron(stats[k], block) for k in CODES)
         if u is None:
             u = self.np_random.random((3, self.H, self.W))
         return self._draw(p, q, c, u)

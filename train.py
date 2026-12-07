@@ -33,7 +33,7 @@ def add_env_args(p):
     p.add_argument("--pkg", default=DEFAULT_PKG, help="path to the estimator package")
     p.add_argument("--ckpt", default=A1_CKPT, help="estimator checkpoint, relative to --pkg")
     p.add_argument("--toy", action="store_true", help="use synthetic clips")
-    p.add_argument("--tile", type=int, default=16)
+    p.add_argument("--tile", type=int, default=16, help="0 = one setting for the whole frame")
     p.add_argument("--control", choices=CONTROLS, default="all")
     p.add_argument("--num-frames", type=int, default=None)
     p.add_argument("--reward-mode", default="anytime")

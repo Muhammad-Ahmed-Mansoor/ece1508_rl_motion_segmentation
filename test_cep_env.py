@@ -98,6 +98,17 @@ def test_codes_are_drawn_per_pixel():
     assert 0 < first[0][:16, :16].mean() < 1
 
 
+def test_tile_zero_uses_one_setting_for_the_whole_frame():
+    env = CEPEnv(ToyDataset(n=2, T=8), FakeEstimator(), tile=0)
+    env.reset(seed=0)
+    assert env.action_space.shape == (3, 1, 1)
+    action = np.array([1.0, 1.0, -1.0], np.float32).reshape(3, 1, 1)
+    reset, exposure, frac = env.decode_action(action)
+    assert reset.shape == (32, 64) and 0.4 < reset.mean() < 0.6 and exposure.all()
+    assert (to_action(frac) <= 0.5 + 1e-6).all()
+    check_env(env, skip_render_check=True)
+
+
 def test_threshold_only_control_uses_defaults():
     env = make_env(control=("threshold",))
     env.reset(seed=0)
