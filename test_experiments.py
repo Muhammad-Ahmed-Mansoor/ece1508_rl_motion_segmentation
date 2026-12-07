@@ -64,3 +64,40 @@ def test_sweep_changes_one_statistic_at_a_time(tmp_path):
     assert len(results["configs"]) == 8 and results["random"] > 0
     plot_sweep(results, tmp_path / "sweep.png")
     assert (tmp_path / "sweep.png").stat().st_size > 0
+
+
+def test_apply_settings_uses_the_trained_tile_and_control(tmp_path):
+    import json
+    from train import apply_settings
+    (tmp_path / "args.json").write_text(json.dumps({"tile": 0, "control": "threshold", "seed": 3}))
+    args = argparse.Namespace(tile=16, control="all", seed=0)
+    apply_settings(args, [str(tmp_path / "model.zip"), None])
+    assert args.tile == 0 and args.control == "threshold" and args.seed == 0
+
+
+def test_plot_training_reads_monitor_logs(tmp_path):
+    from plot_training import episode_returns, parse_groups, plot_groups
+    for seed in range(2):
+        monitor = tmp_path / f"run{seed}" / "monitor"
+        monitor.mkdir(parents=True)
+        for env in range(2):
+            rows = "\n".join(f"{-1 + 0.01 * k},65,{k + env * 0.5}" for k in range(30))
+            (monitor / f"{env}.monitor.csv").write_text('#{"t_start": 0}\nr,l,t\n' + rows + "\n")
+    steps, returns = episode_returns(tmp_path / "run0")
+    assert len(steps) == 60 and steps[-1] == 60 * 65 and returns[0] == -1
+    groups = parse_groups([f"PPO={tmp_path / 'run0'},{tmp_path / 'run1'}"])
+    plot_groups(groups, tmp_path / "curve.png", window=5)
+    assert (tmp_path / "curve.png").stat().st_size > 0
+
+
+def test_plot_policy_records_frame_average_statistics(tmp_path):
+    from plot_policy import plot_policy, record_policy
+    env = CEPEnv(ToyDataset(n=2, T=8), FakeEstimator(), tile=0)
+    model = PPO("CnnPolicy", env, n_steps=16, batch_size=16, n_epochs=1, seed=0, device="cpu",
+                policy_kwargs=dict(features_extractor_class=CEPFeatureExtractor,
+                                   normalize_images=False)).learn(total_timesteps=16)
+    stats = record_policy(env, model, episodes=2)
+    assert stats.shape == (2, 8, 3)
+    assert (stats[..., 0] <= 0.5).all() and (stats[..., 1] >= 0.5).all()
+    plot_policy(stats, tmp_path / "policy.png")
+    assert (tmp_path / "policy.png").stat().st_size > 0

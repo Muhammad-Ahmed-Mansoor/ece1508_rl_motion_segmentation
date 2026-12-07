@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 from stable_baselines3 import A2C, PPO
 
 from cep_rl import AgentPolicy, Baseline, NOISY_SENSOR, run_policy
-from train import add_env_args, build_env
+from train import add_env_args, apply_settings, build_env
 
 CONDITIONS = {"clean sensor": None, "noisy sensor": NOISY_SENSOR}
 COLORS = {"random": "#2a78d6", "ref8": "#eb6834", "sweep": "#1baf7a", "fixed": "#7a6fd0", "middle": "#8a8f98",
@@ -69,6 +69,7 @@ def main():
     p.add_argument("--episodes", type=int, default=20)
     p.add_argument("--out", default="runs/eval")
     args = p.parse_args()
+    apply_settings(args, [args.ppo, args.a2c])
 
     agents = {}
     if args.ppo:

@@ -112,9 +112,8 @@ class CEPEnv(gym.Env):
         threshold = np.clip(c + u[2] - 0.5, 0.0, 1.0)
         return u[0] < p, u[1] < q, to_fraction(threshold)
 
-    def decode_action(self, action, u=None):
-        """Action -> per-pixel (reset, exposure, fraction), each (H, W), drawn from the
-        per-tile statistics the action sets. u: optional (3, H, W) uniform draws."""
+    def action_stats(self, action):
+        """Action -> per-tile (reset probability, exposure probability, threshold centre)."""
         s = (np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0) + 1) / 2
         stats = {"reset": np.zeros(self.grid), "exposure": np.ones(self.grid),
                  "threshold": np.full(self.grid, 0.5)}
@@ -122,9 +121,14 @@ class CEPEnv(gym.Env):
         for i, name in enumerate(self.control):
             low, width = scale[name]
             stats[name] = low + width * s[i]
+        return tuple(stats[k] for k in CODES)
+
+    def decode_action(self, action, u=None):
+        """Action -> per-pixel (reset, exposure, fraction), each (H, W), drawn from the
+        per-tile statistics the action sets. u: optional (3, H, W) uniform draws."""
         # expand each tile value to its tile x tile pixels
         block = np.ones((self.H // self.grid[0], self.W // self.grid[1]))
-        p, q, c = (np.kron(stats[k], block) for k in CODES)
+        p, q, c = (np.kron(v, block) for v in self.action_stats(action))
         if u is None:
             u = self.np_random.random((3, self.H, self.W))
         return self._draw(p, q, c, u)
