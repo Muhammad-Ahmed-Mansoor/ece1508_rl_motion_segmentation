@@ -1,0 +1,19 @@
+using tile=0 from runs/ppo_main_s1/model.zip
+
+clean sensor  (predict no motion: 0.1775)
+  random   return   -6.136   AUC 0.0944   final 0.0801
+  ref8     return   -6.425   AUC 0.0988   final 0.0804
+  sweep    return   -6.201   AUC 0.0954   final 0.0803
+  fixed    return   -9.826   AUC 0.1512   final 0.1483
+  middle   return   -6.040   AUC 0.0929   final 0.0770
+  PPO      return   -5.967   AUC 0.0918   final 0.0762
+
+noisy sensor  (predict no motion: 0.1775)
+  random   return   -6.202   AUC 0.0954   final 0.0798
+  ref8     return   -6.483   AUC 0.0997   final 0.0802
+  sweep    return   -6.075   AUC 0.0935   final 0.0779
+  fixed    return  -10.051   AUC 0.1546   final 0.1471
+  middle   return   -6.111   AUC 0.0940   final 0.0765
+  PPO      return   -6.016   AUC 0.0925   final 0.0763
+
+saved runs/eval100_ppo_s1/results.json and runs/eval100_ppo_s1/mag_bal_curves.png

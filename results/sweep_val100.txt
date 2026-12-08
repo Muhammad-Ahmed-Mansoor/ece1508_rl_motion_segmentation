@@ -1,0 +1,11 @@
+  p=0.000  q=0.75  c=0.5   AUC 0.1032
+  p=0.125  q=0.75  c=0.5   AUC 0.0948
+  p=0.250  q=0.75  c=0.5   AUC 0.0929
+  p=0.500  q=0.75  c=0.5   AUC 0.0918
+  p=0.250  q=0.50  c=0.5   AUC 0.0939
+  p=0.250  q=1.00  c=0.5   AUC 0.0926
+  p=0.250  q=0.75  c=0.3   AUC 0.0953
+  p=0.250  q=0.75  c=0.7   AUC 0.0920
+
+random AUC 0.0944; best p=0.5 q=0.75 c=0.5 AUC 0.0918
+saved runs/sweep_val100/results.json and runs/sweep_val100/sweep.png

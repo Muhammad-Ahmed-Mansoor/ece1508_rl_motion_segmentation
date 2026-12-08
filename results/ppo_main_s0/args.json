@@ -1,0 +1,18 @@
+{
+  "pkg": "../cep_estimator",
+  "ckpt": "runs/20261119-1404_a1_v2_dir/best.pt",
+  "toy": false,
+  "tile": 0,
+  "control": "all",
+  "num_frames": null,
+  "reward_mode": "anytime",
+  "relative": true,
+  "env_device": "cuda",
+  "algo": "ppo",
+  "noise": false,
+  "timesteps": 200000,
+  "n_envs": 4,
+  "device": "cuda",
+  "seed": 0,
+  "out": "runs/ppo_main_s0"
+}
