@@ -14,7 +14,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from stable_baselines3 import A2C, PPO
 
-from cep_rl import AgentPolicy, Baseline, NOISY_SENSOR, run_policy
+from cep_rl import AgentPolicy, Baseline, NOISY_SENSOR, clip_indices, run_policy
 from train import add_env_args, apply_settings, build_env
 
 CONDITIONS = {"clean sensor": None, "noisy sensor": NOISY_SENSOR}
@@ -30,7 +30,8 @@ def evaluate_all(make_env, agents, episodes):
         policies = {kind: Baseline(env, kind) for kind in Baseline.KINDS}
         for name, model in agents.items():
             policies[name] = AgentPolicy(model, env)
-        zero = [env.reset(options={"index": k})[1]["zero_mag_bal"] for k in range(episodes)]
+        zero = [env.reset(options={"index": i})[1]["zero_mag_bal"]
+                for i in clip_indices(len(env.dataset), episodes)]
         results[condition] = {"zero_mag_bal": float(np.mean(zero)), "methods": {}}
         for name, policy in policies.items():
             ret, curve = run_policy(env, policy, episodes=episodes)

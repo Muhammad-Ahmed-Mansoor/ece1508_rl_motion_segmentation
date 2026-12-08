@@ -116,14 +116,21 @@ class Baseline:
         return np.zeros(shape, bool), ones, np.full(shape, to_fraction(self.threshold), np.float32)
 
 
+def clip_indices(n_clips, episodes):
+    """Clip indices spread evenly over the dataset, so a few episodes cover all scenes."""
+    if episodes >= n_clips:
+        return list(range(episodes))
+    return [k * n_clips // episodes for k in range(episodes)]
+
+
 def run_policy(env, policy, episodes=5, seed=0):
-    """Run policy(obs) -> (reset, exposure, fraction) on clips 0..episodes-1.
+    """Run policy(obs) -> (reset, exposure, fraction) on clips spread over the dataset.
 
     Returns the mean episode return and the mean mag_bal at every step.
     """
     returns, curves = [], []
-    for k in range(episodes):
-        obs, _ = env.reset(seed=seed + k, options={"index": k})
+    for k, index in enumerate(clip_indices(len(env.dataset), episodes)):
+        obs, _ = env.reset(seed=seed + k, options={"index": index})
         policy.reset(seed + k)
         total, curve, done = 0.0, [], False
         while not done:

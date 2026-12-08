@@ -96,6 +96,12 @@ def test_unknown_baseline_raises():
         Baseline(toy_env(), "smart")
 
 
+def test_clip_indices_spread_over_the_dataset():
+    from cep_rl import clip_indices
+    assert clip_indices(100, 4) == [0, 25, 50, 75]
+    assert clip_indices(3, 5) == [0, 1, 2, 3, 4]
+
+
 def test_run_policy_reports_return_and_curve():
     env = toy_env()
     ret, curve = run_policy(env, Baseline(env, "random"), episodes=2)

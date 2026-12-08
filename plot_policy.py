@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 from stable_baselines3 import A2C, PPO
 
 from cep_env import MIDDLE
+from cep_rl import clip_indices
 from train import add_env_args, apply_settings, build_env
 
 LABELS = ("Reset probability p", "Exposure probability q", "Threshold centre c")
@@ -22,8 +23,8 @@ BEST_FIXED = (0.5, 0.5, 0.3)
 def record_policy(env, model, episodes):
     """(episodes, steps, 3) frame-averaged p, q, c chosen at every step."""
     runs = []
-    for k in range(episodes):
-        obs, _ = env.reset(seed=k, options={"index": k})
+    for k, index in enumerate(clip_indices(len(env.dataset), episodes)):
+        obs, _ = env.reset(seed=k, options={"index": index})
         stats, done = [], False
         while not done:
             action, _ = model.predict(obs, deterministic=True)
