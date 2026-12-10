@@ -8,6 +8,14 @@ from cep_env import NoiseConfig, to_fraction
 NOISY_SENSOR = NoiseConfig(shot_noise=True, read_noise=20.0, offset_std=10.0)
 
 
+def noise_level(k):
+    """None for k = 0, otherwise NOISY_SENSOR with k times less light (shot and read noise grow)."""
+    if k <= 0:
+        return None
+    return NoiseConfig(electrons_per_step=NOISY_SENSOR.electrons_per_step / k, shot_noise=True,
+                       read_noise=NOISY_SENSOR.read_noise, offset_std=NOISY_SENSOR.offset_std)
+
+
 class CEPFeatureExtractor(BaseFeaturesExtractor):
     """Small CNN that turns the (C, H, W) observation into a feature vector."""
 

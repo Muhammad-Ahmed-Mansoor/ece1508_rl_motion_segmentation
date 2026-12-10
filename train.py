@@ -3,6 +3,7 @@
     python train.py --toy --timesteps 4096
     python train.py --timesteps 200000 --device cuda --env-device cuda
     python train.py --algo a2c --control threshold --noise
+    python train.py --tile 0 --relative --noise-level 4
 """
 
 import argparse
@@ -14,7 +15,7 @@ from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 
 from cep_env import CEPEnv
-from cep_rl import CEPFeatureExtractor, NOISY_SENSOR, load_dataset
+from cep_rl import CEPFeatureExtractor, load_dataset, noise_level
 from estimator import A1_CKPT, DEFAULT_PKG, A1Estimator
 
 ALGOS = {"ppo": PPO, "a2c": A2C}
@@ -62,7 +63,8 @@ def main():
     p = argparse.ArgumentParser()
     add_env_args(p)
     p.add_argument("--algo", choices=ALGOS, default="ppo")
-    p.add_argument("--noise", action="store_true", help="train with sensor noise on")
+    p.add_argument("--noise", action="store_true", help="train with sensor noise on (level 1)")
+    p.add_argument("--noise-level", type=float, default=0.0, help="k times less light; 0 = clean")
     p.add_argument("--timesteps", type=int, default=20000)
     p.add_argument("--n-envs", type=int, default=4)
     p.add_argument("--device", default="auto", help="where the agent trains")
@@ -74,7 +76,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "args.json").write_text(json.dumps(vars(args), indent=2))
 
-    noise = NOISY_SENSOR if args.noise else None
+    noise = noise_level(args.noise_level or float(args.noise))
     vec_env = make_vec_env(lambda: build_env(args, noise=noise), n_envs=args.n_envs,
                            seed=args.seed, monitor_dir=str(out / "monitor"))
     ppo_kwargs = dict(n_steps=130, batch_size=130, n_epochs=5, learning_rate=1e-4, target_kl=0.03)

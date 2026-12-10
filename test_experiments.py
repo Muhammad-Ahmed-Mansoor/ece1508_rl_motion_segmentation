@@ -101,3 +101,21 @@ def test_plot_policy_records_frame_average_statistics(tmp_path):
     assert (stats[..., 0] <= 0.5).all() and (stats[..., 1] >= 0.5).all()
     plot_policy(stats, tmp_path / "policy.png")
     assert (tmp_path / "policy.png").stat().st_size > 0
+
+
+def test_noise_level_scales_light_and_keeps_clean_at_zero():
+    from cep_rl import NOISY_SENSOR, noise_level
+    assert noise_level(0) is None
+    assert noise_level(1) == NOISY_SENSOR
+    assert noise_level(4).electrons_per_step == NOISY_SENSOR.electrons_per_step / 4
+
+
+def test_noise_eval_covers_levels_and_methods(tmp_path):
+    from noise_eval import FIXED, evaluate, plot
+    results = evaluate(make_env, {"ppo_s0": tiny_model(PPO), "ppo_s1": tiny_model(PPO)}, [0, 4], episodes=2)
+    assert list(results) == ["0", "4"]
+    assert set(results["4"]) == set(FIXED) | {"ppo_s0", "ppo_s1"}
+    assert len(results["0"]["middle"]["isnr_curve"]) == 8
+    assert results["0"]["middle"] != results["4"]["middle"]
+    plot(results, tmp_path / "noise.png")
+    assert (tmp_path / "noise.png").is_file()
