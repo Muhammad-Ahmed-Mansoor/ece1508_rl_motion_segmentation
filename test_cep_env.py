@@ -265,3 +265,17 @@ def test_bad_arguments_raise():
         make_env(reward_mode="iou")
     with pytest.raises(ValueError):
         CEPEnv(ToyDataset(n=1), FakeEstimator(), tile=24)
+
+
+def test_noise_list_draws_one_level_per_episode():
+    levels = [None, NoiseConfig(electrons_per_step=50.0)]
+    env = make_env(noise=levels)
+    seen = set()
+    for seed in range(12):
+        env.reset(seed=seed, options={"index": 0})
+        seen.add(env.noise is None)
+    assert seen == {True, False}
+    env.reset(seed=3, options={"index": 0})
+    first = env.noise
+    env.reset(seed=3, options={"index": 0})
+    assert env.noise is first

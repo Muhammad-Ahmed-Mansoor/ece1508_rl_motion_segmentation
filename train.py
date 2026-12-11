@@ -4,6 +4,7 @@
     python train.py --timesteps 200000 --device cuda --env-device cuda
     python train.py --algo a2c --control threshold --noise
     python train.py --tile 0 --relative --noise-level 4
+    python train.py --tile 0 --relative --noise-level 1 4 16
 """
 
 import argparse
@@ -64,7 +65,8 @@ def main():
     add_env_args(p)
     p.add_argument("--algo", choices=ALGOS, default="ppo")
     p.add_argument("--noise", action="store_true", help="train with sensor noise on (level 1)")
-    p.add_argument("--noise-level", type=float, default=0.0, help="k times less light; 0 = clean")
+    p.add_argument("--noise-level", type=float, nargs="+", default=[0.0],
+                   help="k times less light; 0 = clean; several values = one drawn per episode")
     p.add_argument("--timesteps", type=int, default=20000)
     p.add_argument("--n-envs", type=int, default=4)
     p.add_argument("--device", default="auto", help="where the agent trains")
@@ -76,7 +78,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "args.json").write_text(json.dumps(vars(args), indent=2))
 
-    noise = noise_level(args.noise_level or float(args.noise))
+    if len(args.noise_level) == 1:
+        noise = noise_level(args.noise_level[0] or float(args.noise))
+    else:
+        noise = [noise_level(k) for k in args.noise_level]
     vec_env = make_vec_env(lambda: build_env(args, noise=noise), n_envs=args.n_envs,
                            seed=args.seed, monitor_dir=str(out / "monitor"))
     ppo_kwargs = dict(n_steps=130, batch_size=130, n_epochs=5, learning_rate=1e-4, target_kl=0.03)

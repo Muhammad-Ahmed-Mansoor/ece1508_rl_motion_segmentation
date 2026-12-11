@@ -119,3 +119,17 @@ def test_noise_eval_covers_levels_and_methods(tmp_path):
     assert results["0"]["middle"] != results["4"]["middle"]
     plot(results, tmp_path / "noise.png")
     assert (tmp_path / "noise.png").is_file()
+
+
+def test_noise_eval_grid_finds_best_fixed_codes(tmp_path):
+    from noise_eval import FIXED, evaluate, grid_codes, plot, summarize
+    fixed = {**FIXED, **dict(list(grid_codes().items())[:3])}
+    results = evaluate(make_env, {"ppo_s0": tiny_model(PPO)}, [0, 4], episodes=2, fixed=fixed)
+    summary = summarize(results)
+    assert summary["best_single_fixed"] in fixed
+    assert set(summary["per_level_fixed"]) == {"0", "4"}
+    assert "ppo_s0" in summary["mean_over_levels"]
+    for res in results["0"].values():
+        assert 0.0 <= res["reset"] <= 1.0 and 0.0 <= res["threshold"] <= 1.0
+    plot(results, tmp_path / "noise.png", summary=summary)
+    assert (tmp_path / "noise.png").is_file()

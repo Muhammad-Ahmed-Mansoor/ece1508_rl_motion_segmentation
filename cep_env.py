@@ -86,7 +86,8 @@ class CEPEnv(gym.Env):
         self.reward_mode = reward_mode
         self.relative = relative
         self.ref_estimator = copy.copy(estimator) if relative else None
-        self.noise = noise
+        self.noise_choices = list(noise) if isinstance(noise, (list, tuple)) else None
+        self.noise = self.noise_choices[0] if self.noise_choices else noise
         self.device = torch.device(device)
         self.tau = tau if tau is not None else getattr(estimator, "tau", 0.10)
         self.mag_limit, self.flow_limit = mag_limit, flow_limit
@@ -155,6 +156,8 @@ class CEPEnv(gym.Env):
         self.L = self.lut[frames.long()]
         self.target = np.asarray(item["magnitude"], np.float32)
 
+        if self.noise_choices:
+            self.noise = self.noise_choices[int(self.np_random.integers(len(self.noise_choices)))]
         self.t = 0
         self.state = self.sim.sensor_init(1, self.H, self.W, self.device)
         noise_seed = int(self.np_random.integers(2**31))
