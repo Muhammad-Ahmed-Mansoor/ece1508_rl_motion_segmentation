@@ -1,0 +1,72 @@
+nohup: ignoring input
+level 0  random                   ISNR65  7.09  ISNR  5.81  mag_bal 0.0973  reset 0.22  exposure 0.86  threshold 0.50
+level 0  middle                   ISNR65  7.78  ISNR  6.11  mag_bal 0.0950  reset 0.25  exposure 0.75  threshold 0.50
+level 0  best_fixed               ISNR65  8.45  ISNR  6.67  mag_bal 0.0912  reset 0.50  exposure 1.00  threshold 0.68
+level 0  fixed_p0.125_q0.75_c0.3  ISNR65  7.00  ISNR  5.41  mag_bal 0.1001  reset 0.12  exposure 0.75  threshold 0.32
+level 0  fixed_p0.125_q0.75_c0.5  ISNR65  7.43  ISNR  5.89  mag_bal 0.0969  reset 0.12  exposure 0.75  threshold 0.50
+level 0  fixed_p0.125_q0.75_c0.7  ISNR65  7.85  ISNR  6.17  mag_bal 0.0957  reset 0.12  exposure 0.75  threshold 0.68
+level 0  fixed_p0.125_q1_c0.3     ISNR65  7.12  ISNR  5.51  mag_bal 0.0995  reset 0.12  exposure 1.00  threshold 0.32
+level 0  fixed_p0.125_q1_c0.5     ISNR65  7.45  ISNR  5.93  mag_bal 0.0969  reset 0.12  exposure 1.00  threshold 0.50
+level 0  fixed_p0.125_q1_c0.7     ISNR65  7.83  ISNR  6.15  mag_bal 0.0960  reset 0.12  exposure 1.00  threshold 0.68
+level 0  fixed_p0.25_q0.75_c0.3   ISNR65  7.41  ISNR  5.69  mag_bal 0.0977  reset 0.25  exposure 0.75  threshold 0.32
+level 0  fixed_p0.25_q0.75_c0.5   ISNR65  7.78  ISNR  6.11  mag_bal 0.0950  reset 0.25  exposure 0.75  threshold 0.50
+level 0  fixed_p0.25_q0.75_c0.7   ISNR65  8.18  ISNR  6.42  mag_bal 0.0933  reset 0.25  exposure 0.75  threshold 0.68
+level 0  fixed_p0.25_q1_c0.3      ISNR65  7.52  ISNR  5.77  mag_bal 0.0973  reset 0.25  exposure 1.00  threshold 0.32
+level 0  fixed_p0.25_q1_c0.5      ISNR65  7.86  ISNR  6.20  mag_bal 0.0946  reset 0.25  exposure 1.00  threshold 0.50
+level 0  fixed_p0.25_q1_c0.7      ISNR65  8.22  ISNR  6.44  mag_bal 0.0933  reset 0.25  exposure 1.00  threshold 0.68
+level 0  fixed_p0.5_q0.75_c0.3    ISNR65  7.74  ISNR  5.97  mag_bal 0.0959  reset 0.50  exposure 0.75  threshold 0.32
+level 0  fixed_p0.5_q0.75_c0.5    ISNR65  7.94  ISNR  6.28  mag_bal 0.0937  reset 0.50  exposure 0.75  threshold 0.50
+level 0  fixed_p0.5_q0.75_c0.7    ISNR65  8.37  ISNR  6.60  mag_bal 0.0914  reset 0.50  exposure 0.75  threshold 0.68
+level 0  fixed_p0.5_q1_c0.3       ISNR65  7.82  ISNR  6.03  mag_bal 0.0955  reset 0.50  exposure 1.00  threshold 0.32
+level 0  fixed_p0.5_q1_c0.5       ISNR65  8.05  ISNR  6.41  mag_bal 0.0931  reset 0.50  exposure 1.00  threshold 0.50
+level 0  fixed_p0.5_q1_c0.7       ISNR65  8.45  ISNR  6.67  mag_bal 0.0912  reset 0.50  exposure 1.00  threshold 0.68
+level 0  ppo_s0                   ISNR65  7.85  ISNR  6.32  mag_bal 0.0942  reset 0.27  exposure 0.88  threshold 0.52
+level 0  ppo_s1                   ISNR65  8.05  ISNR  6.36  mag_bal 0.0938  reset 0.41  exposure 0.83  threshold 0.52
+level 0  ppo_s2                   ISNR65  7.90  ISNR  6.25  mag_bal 0.0944  reset 0.27  exposure 0.88  threshold 0.50
+level 0  ppo_n16_s0               ISNR65  6.48  ISNR  5.39  mag_bal 0.1024  reset 0.03  exposure 0.98  threshold 0.60
+level 0  ppo_n16_s1               ISNR65  6.08  ISNR  5.19  mag_bal 0.1019  reset 0.02  exposure 0.94  threshold 0.41
+level 0  ppo_n16_s2               ISNR65  6.61  ISNR  5.43  mag_bal 0.1008  reset 0.04  exposure 0.88  threshold 0.58
+level 16  random                   ISNR65  2.78  ISNR  2.00  mag_bal 0.1385  reset 0.22  exposure 0.86  threshold 0.50
+level 16  middle                   ISNR65  2.51  ISNR  1.85  mag_bal 0.1399  reset 0.25  exposure 0.75  threshold 0.50
+level 16  best_fixed               ISNR65  1.85  ISNR  1.48  mag_bal 0.1455  reset 0.50  exposure 1.00  threshold 0.68
+level 16  fixed_p0.125_q0.75_c0.3  ISNR65  3.10  ISNR  2.17  mag_bal 0.1343  reset 0.12  exposure 0.75  threshold 0.32
+level 16  fixed_p0.125_q0.75_c0.5  ISNR65  3.55  ISNR  2.51  mag_bal 0.1313  reset 0.12  exposure 0.75  threshold 0.50
+level 16  fixed_p0.125_q0.75_c0.7  ISNR65  3.42  ISNR  2.45  mag_bal 0.1329  reset 0.12  exposure 0.75  threshold 0.68
+level 16  fixed_p0.125_q1_c0.3     ISNR65  3.68  ISNR  2.60  mag_bal 0.1281  reset 0.12  exposure 1.00  threshold 0.32
+level 16  fixed_p0.125_q1_c0.5     ISNR65  4.13  ISNR  2.97  mag_bal 0.1240  reset 0.12  exposure 1.00  threshold 0.50
+level 16  fixed_p0.125_q1_c0.7     ISNR65  4.08  ISNR  3.00  mag_bal 0.1247  reset 0.12  exposure 1.00  threshold 0.68
+level 16  fixed_p0.25_q0.75_c0.3   ISNR65  2.25  ISNR  1.68  mag_bal 0.1418  reset 0.25  exposure 0.75  threshold 0.32
+level 16  fixed_p0.25_q0.75_c0.5   ISNR65  2.51  ISNR  1.85  mag_bal 0.1399  reset 0.25  exposure 0.75  threshold 0.50
+level 16  fixed_p0.25_q0.75_c0.7   ISNR65  2.36  ISNR  1.74  mag_bal 0.1419  reset 0.25  exposure 0.75  threshold 0.68
+level 16  fixed_p0.25_q1_c0.3      ISNR65  2.87  ISNR  2.09  mag_bal 0.1358  reset 0.25  exposure 1.00  threshold 0.32
+level 16  fixed_p0.25_q1_c0.5      ISNR65  3.22  ISNR  2.34  mag_bal 0.1327  reset 0.25  exposure 1.00  threshold 0.50
+level 16  fixed_p0.25_q1_c0.7      ISNR65  3.19  ISNR  2.36  mag_bal 0.1330  reset 0.25  exposure 1.00  threshold 0.68
+level 16  fixed_p0.5_q0.75_c0.3    ISNR65  1.39  ISNR  1.16  mag_bal 0.1500  reset 0.50  exposure 0.75  threshold 0.32
+level 16  fixed_p0.5_q0.75_c0.5    ISNR65  1.38  ISNR  1.16  mag_bal 0.1502  reset 0.50  exposure 0.75  threshold 0.50
+level 16  fixed_p0.5_q0.75_c0.7    ISNR65  1.31  ISNR  1.09  mag_bal 0.1510  reset 0.50  exposure 0.75  threshold 0.68
+level 16  fixed_p0.5_q1_c0.3       ISNR65  1.85  ISNR  1.47  mag_bal 0.1455  reset 0.50  exposure 1.00  threshold 0.32
+level 16  fixed_p0.5_q1_c0.5       ISNR65  1.87  ISNR  1.50  mag_bal 0.1454  reset 0.50  exposure 1.00  threshold 0.50
+level 16  fixed_p0.5_q1_c0.7       ISNR65  1.85  ISNR  1.48  mag_bal 0.1455  reset 0.50  exposure 1.00  threshold 0.68
+level 16  ppo_s0                   ISNR65  2.86  ISNR  1.90  mag_bal 0.1388  reset 0.27  exposure 0.88  threshold 0.52
+level 16  ppo_s1                   ISNR65  1.86  ISNR  1.49  mag_bal 0.1450  reset 0.41  exposure 0.83  threshold 0.53
+level 16  ppo_s2                   ISNR65  2.78  ISNR  2.08  mag_bal 0.1363  reset 0.27  exposure 0.90  threshold 0.50
+level 16  ppo_n16_s0               ISNR65  3.51  ISNR  2.06  mag_bal 0.1394  reset 0.02  exposure 0.99  threshold 0.60
+level 16  ppo_n16_s1               ISNR65  3.73  ISNR  2.72  mag_bal 0.1314  reset 0.02  exposure 0.95  threshold 0.42
+level 16  ppo_n16_s2               ISNR65  3.43  ISNR  1.61  mag_bal 0.1462  reset 0.03  exposure 0.89  threshold 0.58
+best single fixed code over all levels: fixed_p0.125_q1_c0.7
+best fixed code at level 0.0: best_fixed  ISNR65 8.45
+best fixed code at level 16.0: fixed_p0.125_q1_c0.5  ISNR65 4.13
+mean ISNR65 over levels:
+  fixed_p0.125_q1_c0.7      5.95
+  fixed_p0.125_q1_c0.5      5.79
+  fixed_p0.25_q1_c0.7       5.71
+  fixed_p0.125_q0.75_c0.7   5.63
+  fixed_p0.25_q1_c0.5       5.54
+  fixed_p0.125_q0.75_c0.5   5.49
+  fixed_p0.125_q1_c0.3      5.40
+  ppo_s0                    5.35
+  ppo_s2                    5.34
+  fixed_p0.25_q0.75_c0.7    5.27
+  fixed_p0.25_q1_c0.3       5.19
+  best_fixed                5.15
+saved to runs/noise_n16
