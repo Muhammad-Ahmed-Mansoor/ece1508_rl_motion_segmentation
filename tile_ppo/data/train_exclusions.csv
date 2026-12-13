@@ -1,0 +1,5 @@
+clip_id,reason
+train_train_00057_clip0015,"Farneback failure: border blob, v up to 79 px/frame over a slowly moving truck/sky edge"
+train_train_00057_clip0014,"Farneback failure: same border blob as clip0015, v up to 44 px/frame"
+train_train_00088_clip0009,"Farneback failure: corner blob, u up to 19 px/frame on static road"
+train_train_00088_clip0021,"Farneback failure: corner blob, u up to 7 px/frame on static road"

@@ -1,0 +1,7 @@
+# Data (rebuilt with prepare_dataset.py), evaluation results and training outputs; checkpoints/ is kept.
+data/*
+!data/*.csv
+runs/
+results/
+outputs/
+__pycache__/
