@@ -1,16 +1,14 @@
-"""Figures. This is the only module that imports matplotlib; every function writes one PNG."""
-
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.pyplot as plt
 
-MAG_VMAX = 2.0          # px/frame, colour range of magnitude maps
+MAG_VMAX = 2.0
 DPI = 120
 
 
 def magnitude_figure(true_mag, pred_mags, steps, path, title):
-    """The true magnitude map and the predictions at the given 1-based steps (numpy (H, W) arrays)."""
+    """The true magnitude map next to the predictions at the given steps."""
     n = 1 + len(pred_mags)
     fig, axes = plt.subplots(1, n, figsize=(3.2 * n, 2.2))
     axes[0].imshow(true_mag, vmin=0, vmax=MAG_VMAX, cmap="magma")
@@ -27,7 +25,7 @@ def magnitude_figure(true_mag, pred_mags, steps, path, title):
 
 
 def anytime_figure(curves, path, title):
-    """Soft Dice score against step t = 1..65. curves: list of (label, values list of 65)."""
+    """Soft Dice score against step, one line per method."""
     fig, ax = plt.subplots(figsize=(8, 4.5))
     for label, values in curves:
         steps = list(range(1, len(values) + 1))

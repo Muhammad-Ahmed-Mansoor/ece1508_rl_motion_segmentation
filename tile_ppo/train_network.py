@@ -1,14 +1,6 @@
-"""Train the motion network from scratch on random codes (codes.random_codes). Stage 1 of run_training.py.
-
-Recipe: 240 epochs of the training split at batch 16, AdamW (lr 1e-3, weight decay 1e-4), 3 % linear
-warmup then cosine decay, gradient clipping at 1, the loss at 4 random steps per clip, augmentation
-"full" (flips, time reversal, 10 % static clips), bf16 autocast, the trunk compiled. Every 1/20 of
-the run the network is evaluated on the validation split with seeded random codes (2 draws, all 65
-steps); best.pt keeps the network with the best dice_time.
-
-Output folder: config.json, metrics.csv (every step), val.csv, val/step<N>.json and .png,
-ckpt_*.pt (every 20 min), best.pt, final.pt, and best_network.pt (the best network's weights only,
-the format of checkpoints/random_codes_network.pt).
+"""Stage 1: train the motion network from scratch on random codes. It is validated 20 times on the
+validation split, and best_network.pt keeps the best one in the same format as
+checkpoints/random_codes_network.pt.
 """
 
 import dataclasses
@@ -41,7 +33,7 @@ def lr_factor(step, total_steps, warmup_frac):
 
 
 def make_batch(train_clips, weights, cfg, lut, gen):
-    """Random codes on a scene-balanced, augmented batch -> x (B, T, 4, H, W), labels (B, 3, H, W)."""
+    """A scene-balanced, augmented batch run through the sensor with random codes."""
     idx = sample_indices(weights, cfg.batch, gen)
     frames, labels = augment_batch(train_clips.frames[idx], train_clips.labels[idx], gen, cfg.augment)
     R, E, threshold = codes.random_codes(cfg.batch, gen, train_clips.device, shape=frames.shape[1:])
@@ -49,8 +41,8 @@ def make_batch(train_clips, weights, cfg, lut, gen):
 
 
 def train(cfg, run_dir):
-    """Train, validate and checkpoint into run_dir; continue from the newest checkpoint if there is
-    one. Returns the path of best_network.pt."""
+    """Train, validate and checkpoint into run_dir, picking up from the newest checkpoint if there
+    is one. Only the trunk is compiled, so the saved weights keep their usual names."""
     cfg = open_run(run_dir, cfg)
     device = "cuda"
     torch.backends.cudnn.benchmark = True
@@ -75,7 +67,7 @@ def train(cfg, run_dir):
 
     step = 0
     elapsed = 0.0
-    best = -float("inf")                                   # best validation dice_time
+    best = -float("inf")
     ckpt = newest_checkpoint(run_dir)
     if ckpt is not None:
         state = torch.load(ckpt, map_location=device, weights_only=False)
@@ -86,7 +78,7 @@ def train(cfg, run_dir):
         step, elapsed, best = state["step"], state["elapsed"], state["best"]
         log_line(f"resumed from {ckpt} at step {step}")
     if cfg.compile:
-        model.trunk = torch.compile(model.trunk)           # the state_dict keys stay the same
+        model.trunk = torch.compile(model.trunk)
     log_line(f"MotionNet: {n_params(model):,} parameters, {total_steps} steps x batch {cfg.batch}")
 
     csv_log = CsvLog(run_dir / "metrics.csv", CSV_FIELDS)
@@ -95,7 +87,6 @@ def train(cfg, run_dir):
     val_every = max(1, total_steps // cfg.n_val)
 
     def state_dict():
-        """Everything needed to resume."""
         return {"network": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
                 "rng": rng_state({"gen": gen}), "step": step, "elapsed": elapsed, "best": best,
                 "config": dataclasses.asdict(cfg)}

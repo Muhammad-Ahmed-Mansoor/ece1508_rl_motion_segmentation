@@ -1,17 +1,6 @@
-"""Learn a 16x16 code tile jointly with a motion network trained from scratch (learned_tile.py).
-Stage 3 of run_training.py, once per seed.
-
-Recipe: the network recipe of train_network.py (240 epochs, batch 16, AdamW 1e-3, weight decay 1e-4,
-3 % warmup then cosine, clipping at 1 on the network, augmentation "full"). The tile parameters
-have their own AdamW group (lr 1e-2, no weight decay) with the same warmup, then cosine decay to 0
-at 80 % of training; the tile is frozen (exact codes, no gradients) for the last 20 %. The initial
-tile is one random draw (p 0.5, q 0.75, reachable levels).
-Every 1/20 of the run the network is evaluated on the validation split with the tile's exact codes
-(1 draw, all 65 steps); best.pt keeps the network and tile with the best dice_time.
-
-Output folder: config.json, metrics.csv, val.csv, val/step<N>.json and .png, ckpt_*.pt, best.pt,
-final.pt and best_tile.pt (the best network and the tile's exact codes only, the format of
-checkpoints/learned_tile_seed*.pt).
+"""Stage 3: learn a 16x16 code tile together with a new network, once per seed. The tile starts from
+a random draw, learns for the first 80% of training and is frozen for the rest. best_tile.pt keeps
+the best network and the tile's exact codes, in the format of checkpoints/learned_tile_seed*.pt.
 """
 
 import dataclasses
@@ -38,7 +27,7 @@ VAL_FIELDS = (("step", "dice_time", "isnr65", "score", "r_rate", "e_rate", "r_fl
 
 
 def tile_lr_factor(step, total_steps, warmup_frac, freeze):
-    """The tile's schedule: the same warmup, then cosine to 0 at the freeze point; 0 afterwards."""
+    """The tile's schedule: the same warmup, then cosine decay to 0 at the freeze point."""
     warm = max(1, int(warmup_frac * total_steps))
     end = int((1 - freeze) * total_steps)
     if step >= end:
@@ -49,7 +38,7 @@ def tile_lr_factor(step, total_steps, warmup_frac, freeze):
 
 
 def make_x(tile, L, cfg, learning):
-    """Sensor output for a batch: straight-through while the tile learns, exact and no-grad after."""
+    """Sensor output for a batch: straight-through while the tile learns, exact codes once it is frozen."""
     h, w = L.shape[-2:]
     if learning:
         r, e, threshold, phi = tile.straight_through(cfg.tile_temp)
@@ -62,8 +51,8 @@ def make_x(tile, L, cfg, learning):
 
 
 def train(cfg, run_dir):
-    """Train network and tile, validate and checkpoint into run_dir; continue from the newest
-    checkpoint if there is one. Returns the path of best_tile.pt."""
+    """Train the network and the tile, validate and checkpoint into run_dir, picking up from the
+    newest checkpoint if there is one. Gradient clipping applies to the network only."""
     cfg = open_run(run_dir, cfg)
     device = "cuda"
     torch.backends.cudnn.benchmark = True
@@ -95,7 +84,7 @@ def train(cfg, run_dir):
 
     step = 0
     elapsed = 0.0
-    best = -float("inf")                                   # best validation dice_time
+    best = -float("inf")
     ckpt = newest_checkpoint(run_dir)
     if ckpt is not None:
         state = torch.load(ckpt, map_location=device, weights_only=False)
@@ -118,7 +107,6 @@ def train(cfg, run_dir):
     network_params = list(model.parameters())
 
     def state_dict():
-        """Everything needed to resume."""
         return {"network": model.state_dict(), "tile": tile.state_dict(), "opt": opt.state_dict(),
                 "sched": sched.state_dict(), "rng": rng_state({"gen": gen}), "step": step, "elapsed": elapsed,
                 "best": best, "config": dataclasses.asdict(cfg)}
@@ -129,7 +117,7 @@ def train(cfg, run_dir):
         learning = step < freeze_step
         idx = sample_indices(weights, cfg.batch, gen)
         frames, labels = augment_batch(train_clips.frames[idx], train_clips.labels[idx], gen, cfg.augment)
-        x = make_x(tile, linearize(frames, lut), cfg, learning)       # (B, T, 4, H, W)
+        x = make_x(tile, linearize(frames, lut), cfg, learning)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=cfg.bf16):
             raw, t0, sample = model.train_forward(x, cfg.k_train, gen)
         pred = raw_to_uvm(raw)
@@ -137,7 +125,7 @@ def train(cfg, run_dir):
         loss, _, _ = motion_loss(pred, target, t0, cfg.uv_weight)
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        grad_norm = torch.nn.utils.clip_grad_norm_(network_params, cfg.grad_clip)   # the network only
+        grad_norm = torch.nn.utils.clip_grad_norm_(network_params, cfg.grad_clip)
         opt.step()
         if learning:
             tile.clamp_()

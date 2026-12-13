@@ -1,21 +1,7 @@
-"""The code-selection task as a stable-baselines3 VecEnv.
-
-16 training clips are stepped together on the GPU; one episode is the 65 sensor steps of one clip,
-and all episodes start and end together. The motion network lives inside the environment and is
-co-trained by cotrain_step(), which the training callback calls at the end of every rollout.
-
-Per step the agent issues, for each of the 256 positions of a 16x16 tile, a reset R, an exposure E
-and one of the 8 threshold levels; the tile is repeated over the frame and the sensor steps.
-
-Observation (float32, 57 x 16 x 16): the network's final features averaged over the repetitions of
-each tile position (28), the globally averaged features as constant planes (28) and t / 65 (1).
-Action: MultiDiscrete [2, 2, 8] per position, position-major (row-major over the tile).
-Reward after step t (PPOConfig.reward; w(t) = metrics.time_weights, summing to 1):
-  "dice"  w(t) * soft Dice score of the prediction after step t
-  "mse"   -w(t) * MSE(t), MSE(t) = mean over the clip's pixels of (predicted - true magnitude)^2
-Both terms are summed per episode and logged for every run, whichever is the reward.
-Also logged: the rate of unreachable levels (above sensor.highest_reachable_level of the exposures
-since the last reset; level 0 always counts as reachable). It is not part of the reward.
+"""Choosing codes as a stable-baselines3 VecEnv. 16 training clips run together on the GPU, and one
+episode is the 65 steps of one clip. At each step the agent picks a reset, an exposure and a level
+for each of the 256 tile positions. The motion network lives in the environment and is co-trained
+after every rollout.
 """
 
 import numpy as np
@@ -38,7 +24,7 @@ OBS_CHANNELS = 2 * config.BASE_WIDTH + 1
 
 
 def step_terms(mag_px, true_mag_px):
-    """Unweighted reward terms of one step: soft Dice (B,) and MSE (B,) in (px/frame)^2."""
+    """Soft Dice and MSE of one step, before the time weight."""
     dice = metrics.prediction_score(mag_px, true_mag_px)
     diff = mag_px - true_mag_px
     mse = (diff * diff).mean((1, 2))
@@ -46,7 +32,7 @@ def step_terms(mag_px, true_mag_px):
 
 
 def step_reward(kind, weight, dice, mse):
-    """The reward of one step: w(t) * Dice for "dice", -w(t) * MSE for "mse"."""
+    """w(t) * Dice for "dice", -w(t) * MSE for "mse"."""
     if kind == "dice":
         return weight * dice
     if kind == "mse":
@@ -55,8 +41,7 @@ def step_reward(kind, weight, dice, mse):
 
 
 def split_actions(actions, b):
-    """stable-baselines3 actions (B, 768), position-major (R, E, level per position) -> reset and expose bool and
-    level long, each (B, 16, 16)."""
+    """Turn stable-baselines3 actions, three per tile position, into reset, exposure and level tiles."""
     a = actions.long().view(b, N_POS, len(config.ACTION_DIMS))
     reset = a[:, :, 0].view(b, TILE, TILE).bool()
     expose = a[:, :, 1].view(b, TILE, TILE).bool()
@@ -65,32 +50,29 @@ def split_actions(actions, b):
 
 
 class ClosedLoop:
-    """The closed loop on a batch of clips: the network sees the code history so far, the sensor
-    steps the issued codes. Used by the training environment and by the evaluation."""
+    """The network sees the codes so far, the agent picks the next codes, and the sensor takes a step.
+    Used by both training and evaluation."""
 
     def __init__(self, model, lut, bf16):
-        """model: a MotionNet; lut: dataset.linear_lut; bf16: autocast the network."""
         self.model = model
         self.lut = lut
         self.bf16 = bf16
 
     def reset(self, frames_u8, labels):
-        """Start new episodes on frames (B, T, H, W) uint8 with labels (B, 3, H, W)."""
         b, steps, h, w = frames_u8.shape
         device = frames_u8.device
         self.batch = b
         self.labels = labels
-        self.L = linearize(frames_u8, self.lut)                          # (B, T, H, W)
-        self.true_mag = labels[:, 2]                                      # (B, H, W)
-        self.S = torch.zeros(b, h, w, device=device)                      # charge
-        self.n = torch.zeros(b, TILE, TILE, device=device)                # exposures since reset per position
+        self.L = linearize(frames_u8, self.lut)
+        self.true_mag = labels[:, 2]
+        self.S = torch.zeros(b, h, w, device=device)
+        self.n = torch.zeros(b, TILE, TILE, device=device)
         self.history = torch.zeros(b, steps, config.N_CODE_CHANNELS, h, w, device=device)
         self.seen = 0
 
     @torch.no_grad()
     def observe(self):
-        """(observation (B, 57, 16, 16) float32, predicted magnitude (B, H, W) px/frame) after the
-        steps seen so far."""
+        """The policy observation and the predicted magnitude after the steps seen so far."""
         seen = torch.full((self.batch,), self.seen, device=self.history.device, dtype=torch.long)
         inp = self.model.masked_input(self.history, seen)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.bf16):
@@ -101,8 +83,8 @@ class ClosedLoop:
 
     @torch.no_grad()
     def step(self, reset, expose, level):
-        """Tile codes (B, 16, 16) repeated over the frame, one sensor step. Returns the fraction of
-        positions issued an unreachable level, (B,)."""
+        """Run one sensor step with the given tile. Returns the fraction of positions given a level they
+        cannot reach; this is only logged, it is not part of the reward."""
         self.n = self.n * (~reset).float() + expose.float()
         unreachable = level > sensor.highest_reachable_level(self.n)
         h, w = self.true_mag.shape[-2:]
@@ -116,11 +98,7 @@ class ClosedLoop:
 
 
 class CodeEnv(VecEnv):
-    """stable-baselines3 VecEnv over n_envs training clips stepped together."""
-
     def __init__(self, model, net_opt, train, lut, cfg, gen):
-        """model, net_opt: the network and its optimizer; train: the training ClipSet; cfg: PPOConfig;
-        gen: the torch.Generator for clip sampling, augmentation and co-training."""
         obs_space = spaces.Box(-np.inf, np.inf, (OBS_CHANNELS, TILE, TILE), np.float32)
         act_space = spaces.MultiDiscrete(np.tile(np.array(config.ACTION_DIMS), N_POS))
         super().__init__(cfg.n_envs, obs_space, act_space)
@@ -132,13 +110,12 @@ class CodeEnv(VecEnv):
         self.device = train.frames.device
         self.weights = scene_balanced_weights(train.group_idx)
         self.loop = ClosedLoop(model, lut, cfg.bf16)
-        self.time_weights = metrics.time_weights(self.device)             # (T,)
+        self.time_weights = metrics.time_weights(self.device)
         self.last_episode = None
         self._actions = None
 
-    # ---- stable-baselines3 VecEnv interface ---------------------------------------------------------------------------
     def reset(self):
-        """New scene-balanced, augmented clips; returns the first observations."""
+        """Start new episodes on scene-balanced, augmented clips."""
         idx = sample_indices(self.weights, self.num_envs, self.gen)
         frames, labels = augment_batch(self.train.frames[idx], self.train.labels[idx], self.gen, self.cfg.augment)
         self.loop.reset(frames, labels)
@@ -147,24 +124,23 @@ class CodeEnv(VecEnv):
         self.mse_sum = torch.zeros(self.num_envs, device=self.device)
         self.reward_sum = torch.zeros(self.num_envs, device=self.device)
         self.unreachable_sum = torch.zeros(self.num_envs, device=self.device)
-        self.code_sums = torch.zeros(3, device=self.device)               # reset, exposure, level
+        self.code_sums = torch.zeros(3, device=self.device)
         obs, _ = self.loop.observe()
         return obs.cpu().numpy()
 
     def current_obs(self):
-        """The observation of the current step, recomputed (after the network changed)."""
+        """Recompute the current observation after the network has changed."""
         obs, _ = self.loop.observe()
         return obs.cpu().numpy()
 
     def step_async(self, actions):
-        """Store the actions; step_wait does the work."""
         self._actions = actions
 
     def step_wait(self):
-        """One sensor step for all clips: observations, rewards, dones and infos (stable-baselines3 VecEnv)."""
+        """One sensor step for all clips. Returns observations, rewards, dones and infos."""
         actions = torch.as_tensor(self._actions, device=self.device)
         reset, expose, level = split_actions(actions, self.num_envs)
-        unreachable = self.loop.step(reset, expose, level)                  # (B,)
+        unreachable = self.loop.step(reset, expose, level)
         obs, mag = self.loop.observe()
         weight = self.time_weights[self.t]
         dice, mse = step_terms(mag, self.loop.true_mag)
@@ -190,7 +166,7 @@ class CodeEnv(VecEnv):
         return obs_np, rewards, dones, infos
 
     def episode_summary(self, final_mag):
-        """The finished episode: its code histories and labels (for co-training) and its statistics."""
+        """The finished episode: code histories and labels for co-training, plus statistics."""
         rates = self.code_sums / T
         return {"history": self.loop.history, "labels": self.loop.labels,
                 "reward_return": self.reward_sum.mean().item(), "dice_return": self.dice_sum.mean().item(),
@@ -203,24 +179,20 @@ class CodeEnv(VecEnv):
         """Nothing to close."""
 
     def get_attr(self, attr_name, indices=None):
-        """stable-baselines3 interface (one shared environment object)."""
+        """All clips share one environment object."""
         return [getattr(self, attr_name)] * len(self._get_indices(indices))
 
     def set_attr(self, attr_name, value, indices=None):
-        """stable-baselines3 interface (one shared environment object)."""
         setattr(self, attr_name, value)
 
     def env_method(self, method_name, *method_args, indices=None, **method_kwargs):
-        """stable-baselines3 interface (one shared environment object)."""
         return [getattr(self, method_name)(*method_args, **method_kwargs)] * len(self._get_indices(indices))
 
     def env_is_wrapped(self, wrapper_class, indices=None):
-        """stable-baselines3 interface: no wrappers."""
         return [False] * len(self._get_indices(indices))
 
-    # ---- co-training -----------------------------------------------------------------------------------------
     def cotrain_step(self):
-        """One AdamW step of the network on the last episode's 16 code histories (the training loss)."""
+        """One AdamW step of the network on the last episode's code histories."""
         ep = self.last_episode
         self.model.train()
         loss, grad_norm = supervised_step(self.model, self.net_opt, ep["history"], ep["labels"], self.cfg.k_train,

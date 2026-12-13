@@ -1,17 +1,7 @@
-"""Find the best fixed code statistics (p, q, c) for the random-codes network. Stage 2 of
-run_training.py.
-
-Grid (config.SweepConfig): 5 values of p, 5 of q and 11 of c, 275 settings, the same for every
-clip: per tile position and step R ~ Bern(p), E ~ Bern(q), u = clip(c + U(0, 1) - 0.5, 0, 1), level by
-the reachability rule (codes.fixed_statistics_code_fn). Every setting uses the same seeds, so
-settings are compared on the same random numbers.
-  1. coarse pass: all settings on 135 evenly spaced training clips, 1 draw
-  2. the top 5 (by dice_time) on 270 training clips and on the validation split, 2 draws each
-The winner is the best of the top 5 on the 270 TRAINING clips; validation is only reported.
-
-Every pass appends to a CSV (flushed per row) and skips settings already there, so an interrupted
-sweep continues when it is started again. Output folder: config.json, coarse.csv, top.csv,
-winner.json, and val_<setting>.json / .png for the top 5.
+"""Stage 2: find the best fixed code statistics p, q, c for the random-codes network. A coarse pass
+tries all 275 settings on a subset of training clips, then the top 5 are scored again on more
+training clips and on validation. The winner is chosen on training clips; validation is only
+reported. An interrupted sweep skips the settings already in its CSVs when started again.
 """
 
 import csv
@@ -31,7 +21,7 @@ FIELDS = ("split", "p", "q", "c", "draws", "clips", "seconds") + METRICS
 
 
 def done_keys(path):
-    """(split, p, q, c) of the rows already in a sweep CSV."""
+    """The settings already in a sweep CSV."""
     if not path.exists():
         return set()
     keys = set()
@@ -42,13 +32,12 @@ def done_keys(path):
 
 
 def read_rows(path):
-    """All rows of a CSV as dicts."""
     with open(path) as f:
         return list(csv.DictReader(f))
 
 
 def run_setting(model, clips, split_name, p, q, c, draws, out_dir, log, figure):
-    """Evaluate one setting, append its row; with figure=True also write its JSON and figure."""
+    """Evaluate one setting and append its row; with figure=True also write its JSON and figure."""
     res, example = evaluate_codes(model, clips, codes.fixed_statistics_code_fn(p, q, c), draws)
     row = {"split": split_name, "p": p, "q": q, "c": c, "draws": draws, "clips": len(clips), "seconds": res["seconds"]}
     for m in METRICS:
@@ -61,10 +50,11 @@ def run_setting(model, clips, split_name, p, q, c, draws, out_dir, log, figure):
 
 
 def run_sweep(network_path, cfg, out_dir):
-    """Coarse pass, top settings, winner; outputs in out_dir. Returns the winner dict."""
+    """Coarse pass, top settings, then the winner. cudnn.benchmark is turned off because an earlier
+    stage in the same process may have turned it on."""
     cfg = open_run(out_dir, cfg)
     set_tf32(False)
-    torch.backends.cudnn.benchmark = False      # an earlier stage in the same process may have turned it on
+    torch.backends.cudnn.benchmark = False
     device = torch.device("cuda")
     model = load_network(network_path, device)
     coarse_name = f"train{cfg.coarse_clips}"
