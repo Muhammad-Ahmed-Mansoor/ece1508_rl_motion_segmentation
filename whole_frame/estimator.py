@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-DEFAULT_PKG = os.environ.get("CEP_PKG", "../cep_estimator")
+DEFAULT_PKG = os.environ.get("CEP_PKG", str(Path(__file__).resolve().parents[2] / "cep_estimator"))
 A1_CKPT = "runs/20261119-1404_a1_v2_dir/best.pt"
 
 
