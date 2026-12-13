@@ -1,0 +1,16 @@
+name: coded-motion
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu130
+      - torch==2.14.1+cu130
+      - triton==3.8.0
+      - numpy==2.5.5
+      - matplotlib==3.11.2
+      - opencv-python-headless==4.13.0.92
+      - gymnasium==1.4.0
+      - stable-baselines3==2.9.2
+      - cloudpickle==3.1.3
